@@ -9,6 +9,10 @@ DEPLOY_ENV="${DEPLOY_ENV:-$SCRIPT_DIR/deploy.env}"
 log() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
+# Retries of the recovery and cleanup sweeps (every Scheduler job of the editor). Without them one transient failure of
+# the call (a 5xx while something restarts) drops that run. Every sweep gives the same result when it is run again.
+SCHEDULER_RETRY_FLAGS=(--max-retry-attempts 3 --max-retry-duration 0s --min-backoff 10s --max-backoff 60s --max-doublings 2)
+
 is_dns_name() {
   [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$ ]]
 }

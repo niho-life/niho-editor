@@ -10,7 +10,7 @@
 #   - Cloud Tasks queue $STEPS_QUEUE (5 attempts, 10s..300s backoff, 5 at a time)
 #   - the runtime ($RUNNER_SA) may enqueue into that queue, and may put the tasks account on a task's OIDC token
 #   - Cloud Scheduler job $STEPS_SWEEP_JOB: every 5 minutes, POST <service URL>/api/internal/steps/sweep with the OIDC token
-#     of the tasks account (audience: the service URL), no retry
+#     of the tasks account (audience: the service URL), up to 3 retries
 #
 # Queues, service accounts and Scheduler jobs take no labels; their cost stays in the free tier (§11).
 # GCLOUD=<binary> replaces gcloud (steps-infra.test.sh checks the arguments with a fake one; it never reaches GCP).
@@ -49,7 +49,7 @@ steps_infra() {
     --schedule "*/5 * * * *" --time-zone Asia/Tokyo
     --uri "$worker_url/api/internal/steps/sweep" --http-method post
     --oidc-service-account-email "$TASKS_SA_EMAIL" --oidc-token-audience "$worker_url"
-    --attempt-deadline 300s --max-retry-attempts 0
+    --attempt-deadline 300s "${SCHEDULER_RETRY_FLAGS[@]}"
     --description "NIHO editor steps (#37): requeue lost tasks and expired leases"
   )
   # update keeps the job's state (a paused job stays paused: docs/ops/editor-deploy.md §11)

@@ -30,6 +30,8 @@ grep -Eq 'run jobs add-iam-policy-binding niho-editor-private-jobs .*--role role
 grep -Eq 'scheduler jobs create http niho-editor-private-jobs-sweep .*--message-body \{\}' "$CALLS"
 grep -Eq -- '--oauth-service-account-email niho-editor-private-jobs-cron@' "$CALLS"
 grep -Eq -- '--schedule 7 \* \* \* \* --time-zone Asia/Tokyo' "$CALLS"
+# A skipped run would keep an expired payload past 24h, so a failed call is retried.
+grep -Eq -- '--attempt-deadline 30s --max-retry-attempts 3 --max-retry-duration 0s --min-backoff 10s --max-backoff 60s --max-doublings 2' "$CALLS"
 if grep -Eq 'secrets (versions|access)|storage |projects add-iam-policy-binding|--oidc|--overrides|scheduler jobs resume' "$CALLS"; then exit 1; fi
 EXISTS=true bash "$here/private-jobs-infra.sh" > /dev/null
 grep -Eq 'scheduler jobs update http niho-editor-private-jobs-sweep' "$CALLS"
