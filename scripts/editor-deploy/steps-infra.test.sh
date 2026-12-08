@@ -42,7 +42,7 @@ url="https://niho-editor-000000000000.$region.run.app"
 tasks_sa="niho-editor-tasks@$project.iam.gserviceaccount.com"
 runner_sa="niho-editor-runner@$project.iam.gserviceaccount.com"
 queue_flags="--location $region --max-attempts=5 --min-backoff=10s --max-backoff=300s --max-concurrent-dispatches=5"
-job_flags="--location $region --schedule */5 * * * * --time-zone Asia/Tokyo --uri $url/api/internal/steps/sweep --http-method post --oidc-service-account-email $tasks_sa --oidc-token-audience $url --attempt-deadline 300s --max-retry-attempts 0 --description NIHO editor steps (#37): requeue lost tasks and expired leases"
+job_flags="--location $region --schedule */5 * * * * --time-zone Asia/Tokyo --uri $url/api/internal/steps/sweep --http-method post --oidc-service-account-email $tasks_sa --oidc-token-audience $url --attempt-deadline 300s --max-retry-attempts 3 --max-retry-duration 0s --min-backoff 10s --max-backoff 60s --max-doublings 2 --description NIHO editor steps (#37): requeue lost tasks and expired leases"
 g="--project $project --quiet"
 
 # Nothing exists yet: everything is created.

@@ -19,7 +19,7 @@ flags=(--location "$GCP_REGION" --schedule "7 * * * *" --time-zone Asia/Tokyo
   --uri "$(private_jobs_scheduler_uri)" --http-method post --message-body '{}'
   --oauth-service-account-email "$PRIVATE_JOBS_SCHEDULER_EMAIL"
   --oauth-token-scope https://www.googleapis.com/auth/cloud-platform
-  --attempt-deadline 30s --max-retry-attempts 0
+  --attempt-deadline 30s "${SCHEDULER_RETRY_FLAGS[@]}"
   --description "NIHO Editor: erase expired private job payloads; never delete pages or objects")
 # Updating preserves a paused job; resuming is an explicit operational action.
 if gcp scheduler jobs describe "$PRIVATE_JOBS_SWEEP_JOB" --location "$GCP_REGION" > /dev/null 2>&1; then
