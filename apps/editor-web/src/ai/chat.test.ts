@@ -3,6 +3,8 @@ import { AnthropicError, type Turn } from "./anthropic";
 import { MAX_COMPOSE_GUIDE_CHARS } from "./compose";
 import {
   CHAT_TOOLS,
+  CHAT_WRITE_TOOLS,
+  MAX_CHAT_READ_CHARS,
   MAX_CHAT_SOURCES,
   MAX_CHAT_STEPS,
   MAX_CHAT_WEB_SEARCHES,
@@ -124,6 +126,20 @@ describe("the chat prompt", () => {
     expect(buildChatSystem()).toContain("文書ガイドは文体・構成のお手本（書き方の指示）として守り、事実の根拠にしない");
   });
 
+  it("reads the other pages only when asked, never writes outside the folder, and names the pages it used (#356)", () => {
+    const system = buildChatSystem();
+    expect(system).toContain("- list_folders:");
+    expect(system).toContain("- search_pages:");
+    expect(system).toContain("folder_id でそのフォルダの中、all: true で全部のページ");
+    expect(system).toContain("人がほかのページ・ほかのフォルダ・これまでのページを見る・参考にするよう頼んだときだけ");
+    expect(system).toContain("頼まれていないのに、開いているページのフォルダの外を読まない");
+    expect(system).toContain("そのページを開いてから頼むよう返答で伝える");
+    expect(system).toContain("参考にしたページの題名を返答に書く。全部を読んだふりをしない");
+    expect(system).toContain(`${MAX_CHAT_READ_CHARS / 10_000} 万字まで`);
+    // 「同じフォルダのほかのページは読むだけ」の古い決まりは残っていない
+    expect(system).not.toContain("親・サブページ");
+  });
+
   it("carries the past turns of the conversation, newest last", () => {
     const history = Array.from({ length: 14 }, (_, index) => ({ role: index % 2 === 0 ? ("user" as const) : ("assistant" as const), text: `${index}` }));
     const messages = buildChatMessages(history, "続けて", page);
@@ -134,7 +150,15 @@ describe("the chat prompt", () => {
   });
 
   it("offers only the page and transcript tools, and asks for the revision it read on every write", () => {
-    expect(CHAT_TOOLS.map((tool) => (tool as { name: string }).name)).toEqual(["list_pages", "read_page", "edit_page", "write_page", "create_page", "search_transcript"]);
+    expect(CHAT_TOOLS.map((tool) => (tool as { name: string }).name)).toEqual(["list_folders", "list_pages", "search_pages", "read_page", "edit_page", "write_page", "create_page", "search_transcript"]);
+    // ほかのページを探す道具（#356）は書き込みに数えない
+    expect(CHAT_WRITE_TOOLS).toEqual(["edit_page", "write_page", "create_page"]);
+    expect(isChatToolName("list_folders")).toBe(true);
+    expect(isChatToolName("search_pages")).toBe(true);
+    const schema = (name: string) => (CHAT_TOOLS.find((tool) => (tool as { name: string }).name === name) as { input_schema: { properties: Record<string, unknown>; required?: string[] } }).input_schema;
+    expect(Object.keys(schema("list_pages").properties)).toEqual(["folder_id", "all", "offset"]);
+    expect(schema("list_pages").required).toBeUndefined();
+    expect(schema("search_pages").required).toEqual(["query"]);
     const required = (name: string) => (CHAT_TOOLS.find((tool) => (tool as { name: string }).name === name) as { input_schema: { required: string[] } }).input_schema.required;
     expect(required("edit_page")).toEqual(["page_id", "find", "replace", "base_revision"]);
     expect(required("write_page")).toEqual(["page_id", "markdown", "base_revision"]);
@@ -167,6 +191,44 @@ describe("one chat turn", () => {
     const second = calls[1]!.messages;
     expect(JSON.stringify(second)).toContain('"tool_result"');
     expect(JSON.stringify(second)).toContain('"tool_use_id":"t1"');
+  });
+
+  it("asks for prompt caching on every round trip, with the same system and tools (#356)", async () => {
+    const seen: { system: string; tools: string; cache: unknown }[] = [];
+    const answers = [
+      turn({ toolCalls: [{ id: "t1", name: "list_pages", input: {} }], stopReason: "tool_use" }),
+      turn({ toolCalls: [{ id: "t2", name: "read_page", input: { page_id: page.id } }], stopReason: "tool_use" }),
+      turn({ text: "読みました。" }),
+    ];
+    const client = {
+      converse: async (input: { system: string; tools?: unknown[]; cache?: boolean }) => {
+        seen.push({ system: input.system, tools: JSON.stringify(input.tools), cache: input.cache });
+        return answers[seen.length - 1]!;
+      },
+    };
+    await runChatTurn({ client, system: buildChatSystem({ lang: "ja" }), messages: buildChatMessages([], "読んで", page), run: recordingRunner() });
+    expect(seen.map((call) => call.cache)).toEqual([true, true, true]);
+    expect(new Set(seen.map((call) => call.system)).size).toBe(1);
+    expect(new Set(seen.map((call) => call.tools)).size).toBe(1);
+  });
+
+  it("keeps the number of pages search_pages found in the work summary, but not the words it searched for (#356)", async () => {
+    const { client } = stubClient([
+      turn({ toolCalls: [{ id: "t1", name: "search_pages", input: { query: "合成の秘密の語" } }], stopReason: "tool_use" }),
+      turn({ text: "見つけました。" }),
+    ]);
+    const events: ChatEvent[] = [];
+    const run = await runChatTurn({
+      client,
+      system: "s",
+      messages: buildChatMessages([], "探して", page),
+      run: async () => ({ ok: true, result: "{}", detail: "ページが 2 件見つかりました", results: 2 }),
+      onEvent: (event) => events.push(event),
+    });
+    expect(run.items).toEqual([{ kind: "tool", tool: "search_pages", page: null, ok: true, results: 2 }]);
+    expect(JSON.stringify(run.items)).not.toContain("合成の秘密の語");
+    expect(JSON.stringify(events)).not.toContain("合成の秘密の語");
+    expect(events.filter((event) => event.type === "tool").map((event) => (event as { detail?: string }).detail)).toEqual(["ページを探しています", "ページが 2 件見つかりました"]);
   });
 
   it("marks a failed tool so the model can try again, and keeps it in the work summary", async () => {
@@ -437,6 +499,12 @@ describe("the work line of a tool (#278)", () => {
     expect(toolStartDetail({ name: "read_page", input: { page_id: "p" } }, new Set(["p"]))).toBe("本文を読み直しています");
     // edit_page の find・replace（本文の断片）は作業の行に出さない
     expect(toolStartDetail({ name: "edit_page", input: { find: "秘密の本文", replace: "秘密" } }, none)).toBe("本文の一部を直しています");
+    // ほかのページを探す道具（#356）。検索語は作業の行に出さない
+    expect(toolStartDetail({ name: "list_folders", input: {} }, none)).toBe("フォルダを見ています");
+    expect(toolStartDetail({ name: "list_pages", input: {} }, none)).toBe("ページの一覧を見ています");
+    expect(toolStartDetail({ name: "list_pages", input: { folder_id: "f" } }, none)).toBe("フォルダのページの一覧を見ています");
+    expect(toolStartDetail({ name: "list_pages", input: { all: true } }, none)).toBe("すべてのページの一覧を見ています");
+    expect(toolStartDetail({ name: "search_pages", input: { query: "秘密の語" } }, none)).toBe("ページを探しています");
   });
 });
 

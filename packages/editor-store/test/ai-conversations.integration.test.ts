@@ -9,6 +9,9 @@ import {
   appendTurn,
   chatContextOf,
   getChatChanges,
+  getChatReadablePage,
+  listChatFolders,
+  listChatPages,
   listChatWorkspace,
   markChangesUndone,
   getAssistantMessage,
@@ -445,6 +448,110 @@ describe("AI conversations", { skip: databaseUrl ? false : "TEST_DATABASE_URL is
       assert.equal(await listChatWorkspace(pool, owner, randomUUID()), null);
       assert.ok(await store.deletePage(owner, far.id));
       assert.equal(await listChatWorkspace(pool, owner, far.id), null);
+    });
+
+    it("lists the owner's folders with how many pages are inside, in the order of the list (#356)", async () => {
+      const owner = alone();
+      const first = await store.createPage(owner, { title: "合成のフォルダ A", kind: "folder" });
+      const note = (await store.createPage(owner, { title: "記事本文", parent: first.id }))!;
+      await store.createTab(owner, note.id, { name: "英語版" });
+      const rec = (await store.createPage(owner, { title: "合成の録音", kind: "rec", parent: first.id }))!;
+      const step = await store.createPage(owner, { title: "段階", kind: "step" });
+      await pool.query("UPDATE pages SET parent = $2 WHERE id = $1", [step.id, rec.id]);
+      const empty = await store.createPage(owner, { title: "合成のフォルダ B", kind: "folder" });
+      const trashed = await store.createPage(owner, { title: "ゴミ箱のフォルダ", kind: "folder" });
+      assert.ok(await store.deletePage(owner, trashed.id));
+      await store.createPage(OTHER, { title: "他人のフォルダ", kind: "folder" });
+      // 手動の並び（sort_order）が先、同じなら更新の新しい順
+      await pool.query("UPDATE pages SET sort_order = 1 WHERE id = $1", [empty.id]);
+
+      const folders = await listChatFolders(pool, owner);
+      // フォルダ A の中: タブ 2 つ・録音・録音の下の段階（入れ物は数えない）
+      assert.deepEqual(folders, [
+        { id: first.id, title: "合成のフォルダ A", pages: 4 },
+        { id: empty.id, title: "合成のフォルダ B", pages: 0 },
+      ]);
+      assert.deepEqual(await listChatFolders(pool, alone()), []);
+    });
+
+    it("lists the pages of a folder or all of the owner's pages, a page of the list at a time, and nothing it must not (#356)", async () => {
+      const owner = alone();
+      const folder = await store.createPage(owner, { title: "合成のフォルダ", kind: "folder" });
+      const note = (await store.createPage(owner, { title: "記事本文", parent: folder.id, blocks: [{ type: "paragraph", content: [{ type: "text", text: "あいうえお" }] }] }))!;
+      const tab = (await store.createTab(owner, note.id, { name: "英語版" }))!;
+      const rec = (await store.createPage(owner, { title: "合成の録音", kind: "rec", parent: folder.id }))!;
+      const step = await store.createPage(owner, { title: "段階", kind: "step" });
+      await pool.query("UPDATE pages SET parent = $2 WHERE id = $1", [step.id, rec.id]);
+      const outside = await store.createPage(owner, { title: "外のメモ", blocks: [{ type: "paragraph", content: [{ type: "text", text: "かきく" }] }] });
+      const gone = await store.createPage(owner, { title: "ゴミ箱のメモ" });
+      assert.ok(await store.deletePage(owner, gone.id));
+      const others = await store.createPage(OTHER, { title: "他人のメモ" });
+
+      const inside = await listChatPages(pool, owner, { folderId: folder.id });
+      assert.ok(inside);
+      assert.deepEqual(inside.folder, { id: folder.id, title: "合成のフォルダ" });
+      // フォルダの中＝listChatWorkspace と同じ決まり（タブ・録音・録音の下の段階）。フォルダ・入れ物は出ない
+      assert.deepEqual(new Set(inside.pages.map((item) => item.id)), new Set([note.id, tab.id, rec.id, step.id]));
+      assert.equal(inside.total, 4);
+      assert.equal(inside.nextOffset, null);
+      const noteRow = inside.pages.find((item) => item.id === note.id)!;
+      assert.deepEqual([noteRow.title, noteRow.tab, noteRow.kind, noteRow.folder, noteRow.chars, noteRow.transcriptOf], ["記事本文", null, "note", "合成のフォルダ", 5, null]);
+      assert.equal(inside.pages.find((item) => item.id === tab.id)?.tab, "英語版");
+      // 録音の下の段階は録音のフォルダに入っている
+      assert.equal(inside.pages.find((item) => item.id === step.id)?.folder, "合成のフォルダ");
+
+      const all = await listChatPages(pool, owner, { all: true });
+      assert.ok(all);
+      assert.equal(all.folder, null);
+      assert.deepEqual(new Set(all.pages.map((item) => item.id)), new Set([note.id, tab.id, rec.id, step.id, outside.id]));
+      assert.equal(all.pages.find((item) => item.id === outside.id)?.folder, null);
+      assert.equal(all.pages.find((item) => item.id === outside.id)?.chars, 3);
+      // 更新の新しい順
+      const times = all.pages.map((item) => item.updatedAt);
+      assert.deepEqual(times, [...times].sort().reverse());
+      assert.ok(!all.pages.some((item) => item.id === gone.id || item.id === others.id || item.id === folder.id || item.id === note.page));
+
+      // フォルダが他人のもの・無い・フォルダでない・ゴミ箱の中なら null
+      assert.equal(await listChatPages(pool, OTHER, { folderId: folder.id }), null);
+      assert.equal(await listChatPages(pool, owner, { folderId: randomUUID() }), null);
+      assert.equal(await listChatPages(pool, owner, { folderId: note.id }), null);
+      assert.equal(await listChatPages(pool, owner, { folderId: "not-a-page-id" }), null);
+      await assert.rejects(() => listChatPages(pool, owner, { all: true }, -1), RangeError);
+    });
+
+    it("pages through more than 100 pages with nextOffset (#356)", async () => {
+      const owner = alone();
+      await pool.query(
+        `INSERT INTO pages (owner, kind, title, created_at, updated_at)
+         SELECT $1, 'note', '合成のメモ ' || g, now() - make_interval(secs => g), now() - make_interval(secs => g) FROM generate_series(1, 105) AS g`,
+        [owner],
+      );
+      const first = await listChatPages(pool, owner, { all: true });
+      assert.equal(first?.total, 105);
+      assert.equal(first?.pages.length, 100);
+      assert.equal(first?.nextOffset, 100);
+      assert.equal(first?.pages[0]?.title, "合成のメモ 1");
+      const rest = await listChatPages(pool, owner, { all: true }, 100);
+      assert.deepEqual(rest?.pages.map((item) => item.title), ["合成のメモ 101", "合成のメモ 102", "合成のメモ 103", "合成のメモ 104", "合成のメモ 105"]);
+      assert.equal(rest?.nextOffset, null);
+      const past = await listChatPages(pool, owner, { all: true }, 500);
+      assert.deepEqual([past?.total, past?.pages.length, past?.nextOffset], [105, 0, null]);
+    });
+
+    it("opens a page to read only when it is the owner's, alive and has a body (getChatReadablePage. #356)", async () => {
+      const owner = alone();
+      const folder = await store.createPage(owner, { title: "合成のフォルダ", kind: "folder" });
+      const note = (await store.createPage(owner, { title: "記事本文", parent: folder.id }))!;
+      const rec = (await store.createPage(owner, { title: "合成の録音", kind: "rec", parent: folder.id }))!;
+      const transcript = (await store.createPage(owner, { title: "文字起こし", parent: folder.id }))!;
+      await pool.query("INSERT INTO page_transcripts (page_id, owner, recording_page_id, engine, language) VALUES ($1, $2, $3, 'synthetic', 'ja')", [transcript.id, owner, rec.id]);
+      const gone = await store.createPage(owner, { title: "ゴミ箱のメモ" });
+      assert.ok(await store.deletePage(owner, gone.id));
+
+      assert.deepEqual(await getChatReadablePage(pool, owner, note.id), { id: note.id, title: "記事本文", kind: "note", parent: folder.id, transcriptOf: null });
+      assert.equal((await getChatReadablePage(pool, owner, transcript.id))?.transcriptOf, rec.id);
+      for (const id of [folder.id, note.page!, gone.id, randomUUID(), "not-a-page-id"]) assert.equal(await getChatReadablePage(pool, owner, id), null, id);
+      assert.equal(await getChatReadablePage(pool, OTHER, note.id), null);
     });
 
     it("finds the recording a page comes from and the folder's recipe (chatContextOf)", async () => {

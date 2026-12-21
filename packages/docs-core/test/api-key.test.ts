@@ -13,6 +13,7 @@ import {
   deepgramKeyterms,
   deepgramTranscriptMarkdown,
   defaultProfiles,
+  estimateCachedTokenCostUsd,
   estimateDeepgramCostUsd,
   estimateRunCostUsd,
   estimateTokenCostUsd,
@@ -127,6 +128,22 @@ describe("見込み金額", () => {
     expect(tokenPrice("claude", "sonnet")).toBeNull();
     expect(estimateTokenCostUsd("claude", "claude-opus-4-8", 1_000_000, 100_000)).toBeCloseTo(7.5);
     expect(estimateTokenCostUsd("gemini", "gemini-9", 1, 1)).toBeNull();
+  });
+
+  it("プロンプトのキャッシュ込みの金額（書き込みは入力の 1.25 倍・読み出しは表の値か入力の 0.1 倍。#356）", () => {
+    // キャッシュの単価が入力の 0.1 倍と違うモデルだけ表に持つ
+    expect(tokenPrice("claude", "claude-sonnet-5-5")?.cacheReadPerMTok).toBe(0.1);
+    expect(tokenPrice("claude", "claude-opus-5-5")?.cacheReadPerMTok).toBe(0.2);
+    expect(tokenPrice("claude", "claude-fable-5-1")?.cacheReadPerMTok).toBe(0.25);
+    // Sonnet 5.5: 入力 $2・書き込み $2.5・読み出し $0.1・出力 $10（100 万トークンあたり）
+    expect(estimateCachedTokenCostUsd("claude", "claude-sonnet-5-5", { inputTokens: 1_000_000, cacheWriteTokens: 1_000_000, cacheReadTokens: 1_000_000, outputTokens: 1_000_000 })).toBeCloseTo(14.6);
+    expect(estimateCachedTokenCostUsd("claude", "claude-opus-5-5-20261201", { inputTokens: 0, cacheReadTokens: 1_000_000, outputTokens: 0 })).toBeCloseTo(0.2);
+    // 表に読み出しの単価が無いモデルは入力の 0.1 倍（Opus 4.8: $5 → $0.5）
+    expect(estimateCachedTokenCostUsd("claude", "claude-opus-4-8", { inputTokens: 0, cacheReadTokens: 1_000_000, outputTokens: 0 })).toBeCloseTo(0.5);
+    expect(estimateCachedTokenCostUsd("claude", "claude-opus-4-8", { inputTokens: 0, cacheWriteTokens: 1_000_000, outputTokens: 0 })).toBeCloseTo(6.25);
+    // キャッシュが無ければ今までの金額と同じ
+    expect(estimateCachedTokenCostUsd("claude", "claude-opus-4-8", { inputTokens: 1_000_000, outputTokens: 100_000 })).toBe(estimateTokenCostUsd("claude", "claude-opus-4-8", 1_000_000, 100_000));
+    expect(estimateCachedTokenCostUsd("claude", "claude-unknown-9", { inputTokens: 1, outputTokens: 1, cacheReadTokens: 1 })).toBeNull();
   });
 
   it("実行の記録 1 行（API キー方式だけ・推測しない）", () => {
