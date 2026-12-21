@@ -14,6 +14,8 @@ import type { AiUsageReport } from "./model";
  * - `temperature` は送らない: claude-sonnet-5-5 を含む Claude 4.7 以降のモデルは既定以外の値を 400 で断る。
  * - 工程生成では工程 snapshot の profile を `thinking: adaptive` と `output_config.effort` に訳す（対応する Claude 4.6+ / 5+ のみ）。
  *   `max_tokens` はサーバーの `EDITOR_AI_MAX_TOKENS` と profile の両方で制限する。
+ * - プロンプトのキャッシュ（#356）は `converse` の `cache: true` のときだけ（AI チャット）。system に明示の breakpoint、
+ *   本文の最上位に自動の breakpoint（伸びていく会話の末尾）を置く。TTL は既定の 5 分。使用量はキャッシュの書き込み・読み出しも読む。
  */
 
 export const ANTHROPIC_MESSAGES_URL = "https://api.anthropic.com/v1/messages";
@@ -168,6 +170,12 @@ export type ConverseInput = {
    * 作業の行（「Web を検索: …」）を出すため。ブロックは応答のまま渡す（中身をログに出さない）。
    */
   onServerBlock?: (block: Record<string, unknown>) => void;
+  /**
+   * プロンプトのキャッシュ（#356。AI チャットだけが true を渡す）。system を `cache_control` つきの text ブロックで送り、
+   * 本文の最上位にも `cache_control`（自動の breakpoint。会話の末尾までをキャッシュする）を置く。TTL は既定の 5 分。
+   * 往復のあいだ system・tools が同じ文字列でないとキャッシュに当たらない。
+   */
+  cache?: boolean;
 };
 
 /** モデルが呼んだ道具 1 回（`input` はモデルが作った値なので信用しない）。 */
@@ -295,11 +303,24 @@ function webSearchRequestsOf(usage: Record<string, unknown>): number {
   return tokens(server.web_search_requests);
 }
 
+/** 使用量の報告に、0 より大きい数だけを足す（Web 検索の回数・キャッシュの書き込み・読み出し）。 */
+function usageExtras(searches: number, cacheWrite: number, cacheRead: number): Pick<AiUsageReport, "webSearchRequests" | "cacheWriteTokens" | "cacheReadTokens"> {
+  return {
+    ...(searches > 0 ? { webSearchRequests: searches } : {}),
+    ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
+    ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+  };
+}
+
 function readUsage(message: Record<string, unknown>, requested: string): AiUsageReport {
   const usage = isPlainObject(message.usage) ? message.usage : {};
   const model = typeof message.model === "string" && message.model.length > 0 ? message.model : requested;
-  const searches = webSearchRequestsOf(usage);
-  return { model, inputTokens: tokens(usage.input_tokens), outputTokens: tokens(usage.output_tokens), ...(searches > 0 ? { webSearchRequests: searches } : {}) };
+  return {
+    model,
+    inputTokens: tokens(usage.input_tokens),
+    outputTokens: tokens(usage.output_tokens),
+    ...usageExtras(webSearchRequestsOf(usage), tokens(usage.cache_creation_input_tokens), tokens(usage.cache_read_input_tokens)),
+  };
 }
 
 /** 応答の最初の text ブロック。途中で切れた（max_tokens）・断られた（refusal）・無い・空は invalid_output（使用量は持たせる）。 */
@@ -315,10 +336,15 @@ function readMessage(message: unknown, requested: string): Completion {
   return { text, usage };
 }
 
+/** system の text ブロック（プロンプトのキャッシュの breakpoint つき）。 */
+type CachedSystem = [{ type: "text"; text: string; cache_control: { type: "ephemeral" } }];
+
 /** Messages API の本文（model と max_tokens はここで足す）。 */
 type MessagesBody = {
   stream?: true;
-  system: string;
+  system: string | CachedSystem;
+  /** 自動の breakpoint（最後のキャッシュできるブロックまでをキャッシュする。#356）。 */
+  cache_control?: { type: "ephemeral" };
   messages: unknown[];
   tools?: unknown[];
   thinking?: { type: "adaptive" };
@@ -492,10 +518,12 @@ function readStream(onText: (delta: string) => void, requested: string, onServer
     let inputTokens = 0;
     let outputTokens = 0;
     let webSearchRequests = 0;
+    let cacheWriteTokens = 0;
+    let cacheReadTokens = 0;
     let stopReason: string | null = null;
     let stopped = false;
     let buffer = "";
-    const usageNow = (): AiUsageReport => ({ model, inputTokens, outputTokens, ...(webSearchRequests > 0 ? { webSearchRequests } : {}) });
+    const usageNow = (): AiUsageReport => ({ model, inputTokens, outputTokens, ...usageExtras(webSearchRequests, cacheWriteTokens, cacheReadTokens) });
     const badBody = () => failure("invalid_output", { reason: "bad_body", usage: usageNow() });
 
     const handle = (data: Record<string, unknown>) => {
@@ -507,6 +535,8 @@ function readStream(onText: (delta: string) => void, requested: string, onServer
           const usage = isPlainObject(message.usage) ? message.usage : {};
           inputTokens = tokens(usage.input_tokens);
           outputTokens = tokens(usage.output_tokens);
+          cacheWriteTokens = tokens(usage.cache_creation_input_tokens);
+          cacheReadTokens = tokens(usage.cache_read_input_tokens);
           return;
         }
         case "content_block_start": {
@@ -559,8 +589,10 @@ function readStream(onText: (delta: string) => void, requested: string, onServer
           const usage = isPlainObject(data.usage) ? data.usage : {};
           if (usage.output_tokens !== undefined) outputTokens = tokens(usage.output_tokens);
           if (usage.input_tokens !== undefined) inputTokens = Math.max(inputTokens, tokens(usage.input_tokens));
-          // message_delta の usage は累計（Web 検索の回数も）
+          // message_delta の usage は累計（Web 検索の回数・キャッシュの書き込み・読み出しも）
           if (usage.server_tool_use !== undefined) webSearchRequests = webSearchRequestsOf(usage);
+          if (usage.cache_creation_input_tokens !== undefined) cacheWriteTokens = Math.max(cacheWriteTokens, tokens(usage.cache_creation_input_tokens));
+          if (usage.cache_read_input_tokens !== undefined) cacheReadTokens = Math.max(cacheReadTokens, tokens(usage.cache_read_input_tokens));
           return;
         }
         case "message_stop":
@@ -629,7 +661,13 @@ function readStream(onText: (delta: string) => void, requested: string, onServer
       model,
       content,
       stop_reason: stopReason,
-      usage: { input_tokens: inputTokens, output_tokens: outputTokens, ...(webSearchRequests > 0 ? { server_tool_use: { web_search_requests: webSearchRequests } } : {}) },
+      usage: {
+        input_tokens: inputTokens,
+        output_tokens: outputTokens,
+        ...(webSearchRequests > 0 ? { server_tool_use: { web_search_requests: webSearchRequests } } : {}),
+        ...(cacheWriteTokens > 0 ? { cache_creation_input_tokens: cacheWriteTokens } : {}),
+        ...(cacheReadTokens > 0 ? { cache_read_input_tokens: cacheReadTokens } : {}),
+      },
     };
   };
 }
@@ -650,7 +688,10 @@ export function createAnthropicClient(options: AnthropicOptions): AnthropicClien
     },
     async converse(input) {
       const body: MessagesBody = {
-        system: input.system,
+        // キャッシュ（#356）: system に明示の breakpoint、最上位に自動の breakpoint（会話の末尾）
+        ...(input.cache
+          ? { system: [{ type: "text", text: input.system, cache_control: { type: "ephemeral" } }] as CachedSystem, cache_control: { type: "ephemeral" } as const }
+          : { system: input.system }),
         messages: input.messages,
         ...(input.tools && input.tools.length > 0 ? { tools: input.tools } : {}),
         ...(input.thinking ? { thinking: input.thinking } : {}),

@@ -6,7 +6,8 @@ import type { ProviderId, RunRecord } from "./types.js";
  * 請求の正は各社の管理画面。表に無いモデル・トークン数が返らなかった実行は推測せず「取得できません」にする。
  *
  * 出典（USD・Standard・プロンプトのキャッシュを使わない料金）:
- * - Anthropic: Claude API の料金（2026-10-06 時点の表）。入力 ／ 出力（思考を含む）。
+ * - Anthropic: Claude API の料金（2026-10-06 時点の表）。入力 ／ 出力（思考を含む）。キャッシュの読み出し（`cacheReadPerMTok`）は
+ *   Prompt caching の表（2026-12-21 に確認）で、入力の 0.1 倍と違うモデルだけ書く（Sonnet 5.5・Opus 5.5 は 0.05 倍、Fable 5.1 は 0.025 倍）。
  * - OpenAI: https://developers.openai.com/api/docs/pricing（2026-10-15 に確認）。272K トークン以下の入力の料金（それを超える
  *   長い入力は割増になるが、ここでは見込みとして短い入力の料金で数える）。出力は推論のトークンを含む。
  * - Google Gemini: https://ai.google.dev/gemini-api/docs/pricing（2026-10-15 に確認）。Paid tier。gemini-3.8-flash は
@@ -17,18 +18,21 @@ import type { ProviderId, RunRecord } from "./types.js";
  */
 export const PRICING_AS_OF = "2026-10-15";
 
-/** 100 万トークンあたりの USD。 */
-export type TokenPrice = { inputPerMTok: number; outputPerMTok: number };
+/**
+ * 100 万トークンあたりの USD。`cacheReadPerMTok` はプロンプトのキャッシュの読み出し（無ければ入力の単価の
+ * CACHE_READ_MULTIPLIER 倍）。
+ */
+export type TokenPrice = { inputPerMTok: number; outputPerMTok: number; cacheReadPerMTok?: number };
 
 export const TOKEN_PRICES: Readonly<Record<ProviderId, Readonly<Record<string, TokenPrice>>>> = {
   claude: {
     "claude-sonnet-4-6": { inputPerMTok: 3, outputPerMTok: 15 },
     "claude-opus-4-8": { inputPerMTok: 5, outputPerMTok: 25 },
     "claude-fable-5": { inputPerMTok: 10, outputPerMTok: 50 },
-    "claude-fable-5-1": { inputPerMTok: 10, outputPerMTok: 50 },
-    "claude-opus-5-5": { inputPerMTok: 4, outputPerMTok: 20 },
+    "claude-fable-5-1": { inputPerMTok: 10, outputPerMTok: 50, cacheReadPerMTok: 0.25 },
+    "claude-opus-5-5": { inputPerMTok: 4, outputPerMTok: 20, cacheReadPerMTok: 0.2 },
     "claude-opus-5": { inputPerMTok: 5, outputPerMTok: 25 },
-    "claude-sonnet-5-5": { inputPerMTok: 2, outputPerMTok: 10 },
+    "claude-sonnet-5-5": { inputPerMTok: 2, outputPerMTok: 10, cacheReadPerMTok: 0.1 },
     "claude-sonnet-5": { inputPerMTok: 2, outputPerMTok: 10 },
     "claude-haiku-4-5": { inputPerMTok: 1, outputPerMTok: 5 },
   },
@@ -73,6 +77,35 @@ export function estimateTokenCostUsd(provider: ProviderId, model: string, inputT
   const price = tokenPrice(provider, model);
   if (!price) return null;
   return (inputTokens * price.inputPerMTok + outputTokens * price.outputPerMTok) / 1_000_000;
+}
+
+/** プロンプトのキャッシュの書き込み（既定の 5 分）の単価: 入力の単価のこの倍。 */
+export const CACHE_WRITE_MULTIPLIER = 1.25;
+/** プロンプトのキャッシュの読み出しの単価: 表に `cacheReadPerMTok` が無いモデルは、入力の単価のこの倍。 */
+export const CACHE_READ_MULTIPLIER = 0.1;
+
+/**
+ * キャッシュを使った 1 往復のトークン数。`inputTokens` はキャッシュの外の入力（Anthropic の `input_tokens`）、
+ * `cacheWriteTokens` はキャッシュに書いた入力（`cache_creation_input_tokens`）、`cacheReadTokens` はキャッシュから読んだ入力
+ * （`cache_read_input_tokens`）。入力の全体は 3 つの合計。
+ */
+export type CachedTokenUsage = { inputTokens: number; outputTokens: number; cacheWriteTokens?: number; cacheReadTokens?: number };
+
+/**
+ * キャッシュ込みの見込み金額（USD。AI チャットの prompt caching。#356）。入力 × 単価 ＋ 書き込み × 単価 × 1.25 ＋
+ * 読み出し × 読み出しの単価 ＋ 出力 × 単価。キャッシュが 0 なら estimateTokenCostUsd と同じ。単価表に無いモデルは null（推測しない）。
+ */
+export function estimateCachedTokenCostUsd(provider: ProviderId, model: string, usage: CachedTokenUsage): number | null {
+  const price = tokenPrice(provider, model);
+  if (!price) return null;
+  const readPerMTok = price.cacheReadPerMTok ?? price.inputPerMTok * CACHE_READ_MULTIPLIER;
+  return (
+    (usage.inputTokens * price.inputPerMTok +
+      (usage.cacheWriteTokens ?? 0) * price.inputPerMTok * CACHE_WRITE_MULTIPLIER +
+      (usage.cacheReadTokens ?? 0) * readPerMTok +
+      usage.outputTokens * price.outputPerMTok) /
+    1_000_000
+  );
 }
 
 /** Deepgram の見込み金額（USD）。音声の長さ（秒）が分からなければ null。 */

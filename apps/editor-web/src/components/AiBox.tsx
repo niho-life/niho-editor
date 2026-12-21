@@ -130,7 +130,9 @@ export function aiFailText(code: string | null): string {
 }
 
 export const AI_TOOL_TEXT: Record<string, string> = {
+  list_folders: "フォルダを見ました",
   list_pages: "ページを見ました",
+  search_pages: "ページを探しました",
   read_page: "読みました",
   edit_page: "直しました",
   write_page: "書き換えました",
@@ -143,7 +145,9 @@ export const AI_TOOL_TEXT: Record<string, string> = {
 /** 作業中の薄い 1 行（道具の実行の前に出し、次の出来事まで残す）。サーバーが `detail` を付けたときはそちらを出す。 */
 export const AI_WORK_TEXT: Record<string, string> = {
   read_page: "本文を読んでいます…",
+  list_folders: "フォルダを見ています…",
   list_pages: "ページを見ています…",
+  search_pages: "ページを探しています…",
   edit_page: "本文の一部を直しています…",
   write_page: "書いています…",
   create_page: "ページを作っています…",
@@ -190,6 +194,8 @@ export function addLiveEvent(turn: AiLiveTurn, event: AiChatEvent): AiLiveTurn {
 export function aiItemText(item: { kind: "narration"; text: string } | { kind: "tool"; tool: string; page: string | null; ok: boolean; paragraphs?: number[]; results?: number }): string {
   if (item.kind === "narration") return item.text;
   if (item.tool === "web_search") return item.ok ? `${AI_TOOL_TEXT.web_search}${item.results === undefined ? "" : `（${item.results} 件）`}` : `${AI_TOOL_TEXT.web_search}（できませんでした）`;
+  // ページの検索（#356）は件数だけ（検索語は会話に残さない）
+  if (item.tool === "search_pages") return item.ok ? `${AI_TOOL_TEXT.search_pages}${item.results === undefined ? "" : `（${item.results} 件）`}` : `${AI_TOOL_TEXT.search_pages}（できませんでした）`;
   const paragraphs = item.paragraphs ?? [];
   const target = paragraphs.length === 0 ? "" : paragraphs.length <= 3 ? `第 ${paragraphs.join("・")} 段落を` : `第 ${paragraphs[0]}〜${paragraphs.at(-1)} 段落を`;
   const what = `${target}${AI_TOOL_TEXT[item.tool] ?? item.tool}`;
