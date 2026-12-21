@@ -43,7 +43,7 @@ google_docs_infra() {
     --schedule "*/5 * * * *" --time-zone Asia/Tokyo
     --uri "$worker_url/api/internal/google-docs/sweep" --http-method post
     --oidc-service-account-email "$TASKS_SA_EMAIL" --oidc-token-audience "$worker_url"
-    --attempt-deadline 300s --max-retry-attempts 0
+    --attempt-deadline 300s "${SCHEDULER_RETRY_FLAGS[@]}"
     --message-body '{}'
     --description "NIHO editor Google Docs batches (#238): requeue durable export items and reconcile receipts"
   )

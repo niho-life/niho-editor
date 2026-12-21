@@ -124,8 +124,9 @@ describe("createAnthropicClient (the shared HTTP path)", () => {
   });
 
   it("copies the usage from the response: the model it reports and its token counts", async () => {
-    const cases: [Record<string, unknown>, { model: string; inputTokens: number; outputTokens: number }][] = [
-      [{ model: "claude-sonnet-5-5-20261001", usage: { input_tokens: 2_000, output_tokens: 700, cache_read_input_tokens: 5 } }, { model: "claude-sonnet-5-5-20261001", inputTokens: 2_000, outputTokens: 700 }],
+    const cases: [Record<string, unknown>, { model: string; inputTokens: number; outputTokens: number; cacheReadTokens?: number }][] = [
+      // キャッシュの読み出し（#356）も読む（0 のときは持たない）
+      [{ model: "claude-sonnet-5-5-20261001", usage: { input_tokens: 2_000, output_tokens: 700, cache_read_input_tokens: 5, cache_creation_input_tokens: 0 } }, { model: "claude-sonnet-5-5-20261001", inputTokens: 2_000, outputTokens: 700, cacheReadTokens: 5 }],
       [{ model: undefined, usage: undefined }, { model: "claude-sonnet-5-5", inputTokens: 0, outputTokens: 0 }],
       [{ model: "", usage: { input_tokens: -1, output_tokens: "7" } }, { model: "claude-sonnet-5-5", inputTokens: 0, outputTokens: 0 }],
     ];
@@ -366,6 +367,34 @@ describe("createAnthropicClient.converse", () => {
     await client.converse({ system: "s", messages: [{ role: "user", content: "u" }] });
     expect(calls[1]!.body).not.toHaveProperty("thinking");
     expect(calls[1]!.body).not.toHaveProperty("output_config");
+    // キャッシュは頼んだときだけ（system は文字列のまま、最上位の cache_control も無し）
+    expect(calls[1]!.body.system).toBe("s");
+    expect(calls[1]!.body).not.toHaveProperty("cache_control");
+  });
+
+  it("marks the system and the end of the conversation for prompt caching only when asked (#356)", async () => {
+    const { fetch, calls } = fakeFetch(() => message("合成の答え"));
+    const client = createAnthropicClient({ model: "claude-sonnet-5-5", env: { ANTHROPIC_API_KEY: KEY }, fetch });
+    await client.converse({ system: "合成の規則", messages: [{ role: "user", content: "合成の依頼" }], tools: [{ name: "read_page" }], cache: true });
+    expect(calls[0]!.body).toEqual({
+      model: "claude-sonnet-5-5",
+      max_tokens: 12_000,
+      system: [{ type: "text", text: "合成の規則", cache_control: { type: "ephemeral" } }],
+      cache_control: { type: "ephemeral" },
+      messages: [{ role: "user", content: "合成の依頼" }],
+      tools: [{ name: "read_page" }],
+    });
+    // complete はキャッシュを使わない
+    await client.complete({ ...ASK });
+    expect(calls[1]!.body.system).toBe(ASK.system);
+    expect(calls[1]!.body).not.toHaveProperty("cache_control");
+  });
+
+  it("reads the tokens written to and read from the cache (#356)", async () => {
+    const { fetch } = fakeFetch(() => message("合成の答え", { usage: { input_tokens: 50, output_tokens: 30, cache_creation_input_tokens: 1_200, cache_read_input_tokens: 8_000 } }));
+    const client = createAnthropicClient({ model: "claude-sonnet-5-5", env: { ANTHROPIC_API_KEY: KEY }, fetch });
+    const turn = await client.converse({ system: "s", messages: [], cache: true });
+    expect(turn.usage).toEqual({ model: "claude-sonnet-5-5", inputTokens: 50, outputTokens: 30, cacheWriteTokens: 1_200, cacheReadTokens: 8_000 });
   });
 });
 
@@ -438,6 +467,24 @@ describe("createAnthropicClient.converse (streaming)", () => {
         { type: "tool_use", id: "toolu_1", name: "read_page", input: { page_id: "p1" } },
       ],
     });
+  });
+
+  it("reads the cache tokens from message_start and the running totals of message_delta (#356)", async () => {
+    const chunks = [
+      sse({ type: "message_start", message: { model: "claude-sonnet-5-5", usage: { input_tokens: 40, output_tokens: 1, cache_creation_input_tokens: 900, cache_read_input_tokens: 7_000 } } }),
+      ...STREAM_TURN.slice(1, -2),
+      sse({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 42, cache_creation_input_tokens: 900, cache_read_input_tokens: 7_000 } }),
+      sse({ type: "message_stop" }),
+    ];
+    const { fetch } = fakeFetch(() => streamResponse(chunks));
+    const client = createAnthropicClient({ model: "claude-sonnet-5-5", env: { ANTHROPIC_API_KEY: KEY }, fetch });
+    const turn = await client.converse({ system: "s", messages: [], cache: true, onText: () => undefined });
+    expect(turn.usage).toEqual({ model: "claude-sonnet-5-5", inputTokens: 40, outputTokens: 42, cacheWriteTokens: 900, cacheReadTokens: 7_000 });
+
+    // message_start に無く message_delta にだけ来ても読む
+    const late = fakeFetch(() => streamResponse([STREAM_TURN[0]!, sse({ type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 5, cache_read_input_tokens: 300 } }), sse({ type: "message_stop" })]));
+    const lateTurn = await createAnthropicClient({ model: "claude-sonnet-5-5", env: { ANTHROPIC_API_KEY: KEY }, fetch: late.fetch }).converse({ system: "s", messages: [], onText: () => undefined });
+    expect(lateTurn.usage).toEqual({ model: "claude-sonnet-5-5", inputTokens: 120, outputTokens: 5, cacheReadTokens: 300 });
   });
 
   it("does not stream without onText", async () => {

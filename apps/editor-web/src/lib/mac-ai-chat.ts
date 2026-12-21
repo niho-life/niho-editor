@@ -11,7 +11,7 @@ export const MAC_ENGINE_LABELS: Readonly<Record<ShellAiEngineName, string>> = {
 
 export const MAC_AI_ERROR_TEXT = {
   unavailable: "この Mac に CLI がありません。導入してから状態を読み直してください。",
-  auth: "CLI のログインが必要です。入力欄の下の実行先を開き、「ブラウザでログイン」からログインしてください。",
+  auth: "CLI のログインが必要です。入力欄の下の実行先を開き、表示された案内に従ってログインしてください。",
   busy: "この会話の CLI が動いています。終わってからもう一度お試しください。",
   too_large: "このページは Mac の CLI に渡せる大きさを超えています。本文を短くしてください。",
   unreadable: "このページの本文を CLI 用の文書にできません。箇条書き・引用・囲み・表の中に画像や録音があるページは、この経路では編集できません（それ以外の場所の画像は残したまま文章を直せます）。",
@@ -22,6 +22,7 @@ export const MAC_AI_ERROR_TEXT = {
   invalid_result: "CLI の結果を確認できませんでした。ページには反映していません。",
   edited: "CLI の作業中にページが編集されました。結果は保存せず、もう一度頼んでください。",
   blocked: "CLI を許可した範囲（文書の書き換えだけ）で動かせなかったため止めました。ページには反映していません。もう一度試すか、CLI を更新するか、別の AI を選んでください。",
+  cli_version: "この Mac の CLI の版に、NIHO editor の Mac アプリがまだ対応していません。ページには反映していません。別の AI を選ぶか、Mac アプリの更新を待ってから、もう一度試してください。",
   usage_limit: "CLI の利用上限に達しました。ページには反映していません。時間をおいてから、もう一度お試しください。",
   model: "選んだモデルをこの CLI で使えませんでした。ページには反映していません。別のモデルを選んでください。",
   timed_out: "CLI が時間内に終わりませんでした。ページには反映していません。",
@@ -79,23 +80,24 @@ export function macEngineReady(engine: ShellAiEngine): boolean {
  * ターミナルで打つログインのコマンド（画面に出してコピーしてもらう）。殻はこの文字列を受け取らない
  * （`aiLogin` は engine 名だけを渡し、殻が crate の決まった引数で同じログインを始める）。
  */
-export const MAC_LOGIN_COMMAND: Readonly<Record<ShellAiEngineName, string>> = {
+export const MAC_LOGIN_COMMAND: Readonly<Partial<Record<ShellAiEngineName, string>>> = {
   "cli:claude-code": "claude auth login",
-  "cli:codex": "codex login",
   "cli:antigravity": "agy",
 };
 
-/** 実行先の行に出すログインの欄。"button" は「ブラウザでログイン」、"terminal" はコマンドとコピー。 */
-export type MacEngineLogin = "button" | "terminal";
+/** 実行先の行に出すログインの欄。"update" は古い殻の Codex CLI。 */
+export type MacEngineLogin = "button" | "terminal" | "update";
 
 /**
  * ログインが必要な CLI の行に出す欄（入っていて、ログインの確認で「ログインが必要」と分かったときだけ）。
- * Claude Code・Codex CLI は、殻が画面からのログインを持つ（`features.cliLogin`）なら "button"、旧版の殻なら "terminal"。
+ * Claude Code は、殻が画面からのログインを持つ（`features.cliLogin`）なら "button"、旧版の殻なら "terminal"。
+ * Codex CLI はアプリ専用の `CODEX_HOME` を使う。画面からログインできない旧版の殻では、ターミナルの `codex login` へ誘導しない。
  * Antigravity CLI は画面から始められないので、いつも "terminal"。
  */
 export function macEngineLogin(engine: ShellAiEngine, canLogin: boolean): MacEngineLogin | null {
   if (!engine.installed || engine.authenticated || engine.reason !== "auth_required") return null;
-  if (!Object.hasOwn(MAC_LOGIN_COMMAND, engine.engine)) return null;
+  if (!Object.hasOwn(MAC_ENGINE_LABELS, engine.engine)) return null;
+  if (engine.engine === "cli:codex") return canLogin ? "button" : "update";
   if (engine.engine === "cli:antigravity") return "terminal";
   return canLogin ? "button" : "terminal";
 }
@@ -104,6 +106,7 @@ export function macEngineLogin(engine: ShellAiEngine, canLogin: boolean): MacEng
 export const MAC_LOGIN_TEXT = {
   button: "ブラウザでログイン",
   cancel: "やめる",
+  codexHomeUpdate: "この Mac アプリは Codex のログイン先をアプリ専用にしているため、ターミナルでログインしても反映されません。NIHO editor の Mac アプリを更新してから、ここでログインしてください。",
   terminal: "ターミナルで次のコマンドを実行してログインしてください。",
   terminalGoogle: "ターミナルで次のコマンドを実行し、Google のアカウントでログインしてください。",
   copy: "コマンドをコピー",
@@ -152,7 +155,13 @@ export function macLoginFailure(error: unknown): MacLoginFailure {
 export function macLoginFailureText(engine: ShellAiEngineName, failure: MacLoginFailure): string {
   switch (failure) {
     case "cancelled": return MAC_LOGIN_TEXT.cancelled;
-    case "timeout": return `ログインを確認できないまま時間が過ぎました。ブラウザでのログインが終わらないときは、ターミナルで「${MAC_LOGIN_COMMAND[engine]}」を実行してください。`;
+    case "timeout": {
+      if (engine === "cli:codex") return "ログインを確認できないまま時間が過ぎました。ブラウザでログインを終えてから、CLI の状態を読み直してください。";
+      const command = MAC_LOGIN_COMMAND[engine];
+      return command
+        ? `ログインを確認できないまま時間が過ぎました。ブラウザでのログインが終わらないときは、ターミナルで「${command}」を実行してください。`
+        : MAC_LOGIN_TEXT.failed;
+    }
     case "busy": return MAC_LOGIN_TEXT.busy;
     case "failed": return MAC_LOGIN_TEXT.failed;
   }
@@ -166,6 +175,8 @@ export function macLoginFailureText(engine: ShellAiEngineName, failure: MacLogin
 const ERROR_OF_REASON: Readonly<Record<string, MacAiErrorCode>> = {
   CliLoginRequired: "auth",
   NotConfigured: "blocked",
+  // CLI の版が変わり、知らない名前の道具が来た（agy 1.6 で read_file などに変わったときのように）。CLI を更新しても直らないので「更新して」と言わない
+  CliVersionMismatch: "cli_version",
   UsageLimitReached: "usage_limit",
   ModelNotFound: "model",
   Timeout: "timed_out",

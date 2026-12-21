@@ -206,6 +206,7 @@ pub(crate) fn app_reason(code: local::ReasonCode) -> ReasonCode {
     local::ReasonCode::TransientFailure => ReasonCode::TransientFailure,
     local::ReasonCode::ModelNotFound => ReasonCode::ModelNotFound,
     local::ReasonCode::TimedOut => ReasonCode::Timeout,
+    local::ReasonCode::CliVersionMismatch => ReasonCode::CliVersionMismatch,
   }
 }
 

@@ -1,12 +1,25 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_EDITOR_SETTINGS, type AiMessage, type AiMessageChange, type Block, type ChatTurnInput, type ChatWorkspacePage, type CreatePageInput, type Page } from "@niho/editor-store";
+import {
+  DEFAULT_EDITOR_SETTINGS,
+  SEARCH_QUERY_MAX_CHARS,
+  type AiMessage,
+  type AiMessageChange,
+  type Block,
+  type ChatListedPage,
+  type ChatTurnInput,
+  type ChatWorkspacePage,
+  type CreatePageInput,
+  type Page,
+  type SearchHit,
+} from "@niho/editor-store";
 import type { ConverseInput, Turn } from "../ai/anthropic";
 import { createFakeClient } from "../ai/fake-client";
 import { diffBlocks } from "../ai/block-diff";
 import type { AiComposeBackend } from "../ai/config";
 import type { AuthProvider } from "../auth/types";
-import { getAiChatContext, recordDeviceChatTurn, runAiChat, undoAiChat, type ChatApiDeps, type ChatConversationStore, type ChatPagesStore, type ChatUsageStore } from "./chat-api";
+import { MAX_CHAT_READ_CHARS, MAX_PAGE_SEARCH_QUERY_CHARS } from "../ai/chat";
+import { getAiChatContext, recordDeviceChatTurn, runAiChat, undoAiChat, usageDelta, type ChatApiDeps, type ChatConversationStore, type ChatPagesStore, type ChatUsageStore } from "./chat-api";
 
 const ORIGIN = "http://editor.test";
 const NOW = new Date("2026-11-01T03:00:00Z");
@@ -153,8 +166,66 @@ function memoryConversations(store: MemoryStore) {
   };
   // 作業場＝開いているページのフォルダの中（#312。editor-store の listChatWorkspace と同じ決まり: 段階は親の録音のフォルダ、フォルダの外はそのページだけ）
   const folderOf = (row: { kind: string; parent: string | null }): string | null => (row.kind === "step" ? (store.rows.get(row.parent ?? "")?.parent ?? null) : row.parent);
+  // 読むだけの範囲（#356。editor-store の listChatFolders・listChatPages・getChatReadablePage・searchPages と同じ決まり）
+  type Row = Page & { owner: string; deleted: boolean };
+  const alive = (owner: string) => [...store.rows.values()].filter((row) => row.owner === owner && !row.deleted);
+  const hasBody = (row: Row) => row.kind !== "folder" && row.kind !== "page";
+  const inFolder = (row: Row, folder: string) => {
+    const parent = row.parent ? store.rows.get(row.parent) : undefined;
+    return row.parent === folder || (parent?.kind === "rec" && !parent.deleted && parent.parent === folder);
+  };
+  const folderTitleOf = (row: Row): string | null => {
+    const parent = row.parent ? store.rows.get(row.parent) : undefined;
+    const folderId = parent?.kind === "folder" ? parent.id : parent?.kind === "rec" ? parent.parent : null;
+    const folder = folderId ? store.rows.get(folderId) : undefined;
+    return folder && !folder.deleted && folder.kind === "folder" ? folder.title : null;
+  };
+  const textOf = (blocks: readonly Block[]): string =>
+    blocks.map((block) => (block.type === "text" ? String(block.text ?? "") : Array.isArray(block.content) ? textOf(block.content as Block[]) : "")).join("");
+  const transcriptOfRow = (row: { madeFrom?: { kind?: string; recording?: string } | null }) => (row.madeFrom?.kind === "transcript" ? row.madeFrom.recording ?? null : null);
+  const listed = (row: Row): ChatListedPage => ({
+    id: row.id,
+    title: row.title,
+    tab: row.tabName,
+    kind: row.kind,
+    folder: folderTitleOf(row),
+    updatedAt: row.updatedAt,
+    chars: Array.from(textOf(row.blocks)).length,
+    transcriptOf: transcriptOfRow(row),
+  });
   const conversations: ChatConversationStore & { turns: typeof turns } = {
     turns,
+    async folders(owner) {
+      return alive(owner)
+        .filter((row) => row.kind === "folder")
+        .map((folder) => ({ id: folder.id, title: folder.title, pages: alive(owner).filter((row) => hasBody(row) && inFolder(row, folder.id)).length }));
+    },
+    async pages(owner, scope, offset) {
+      let rows = alive(owner).filter(hasBody);
+      let folder: { id: string; title: string } | null = null;
+      if ("folderId" in scope) {
+        const found = store.rows.get(scope.folderId);
+        if (!found || found.owner !== owner || found.deleted || found.kind !== "folder") return null;
+        folder = { id: found.id, title: found.title };
+        rows = rows.filter((row) => inFolder(row, found.id));
+      }
+      const pages = rows.slice(offset, offset + 100).map(listed);
+      const next = offset + pages.length;
+      return { folder, total: rows.length, nextOffset: pages.length > 0 && next < rows.length ? next : null, pages };
+    },
+    async readable(owner, pageId) {
+      const row = store.rows.get(pageId);
+      if (!row || row.owner !== owner || row.deleted || !hasBody(row)) return null;
+      return { id: row.id, title: row.title, kind: row.kind, parent: row.parent, transcriptOf: transcriptOfRow(row) };
+    },
+    async search(owner, query, limit) {
+      const terms = query.toLowerCase().split(" ").filter((term) => term.length > 0);
+      return alive(owner)
+        .filter((row) => row.kind !== "page")
+        .filter((row) => terms.every((term) => `${row.title}\n${textOf(row.blocks)}`.toLowerCase().includes(term)))
+        .slice(0, limit)
+        .map((row): SearchHit => ({ id: row.id, kind: row.kind, title: row.title, snippet: textOf(row.blocks).slice(0, 80), updatedAt: row.updatedAt, tab: row.tabName }));
+    },
     async workspace(owner, pageId) {
       const open = store.rows.get(pageId);
       if (!open || open.owner !== owner || open.deleted || open.kind === "folder") return null;
@@ -1988,5 +2059,239 @@ describe("POST /api/pages/{id}/ai/chat の Web 検索（#283）", () => {
     const server = memoryUsage();
     await chat(page.id, { text: "はい" }, deps("user-a", store, { ai: stubBackend([turn({ text: "はい。", usage: { model: "claude-sonnet-5-5", inputTokens: 0, outputTokens: 0, webSearchRequests: 2 } })]), usage: server }));
     expect(server.records).toEqual([20_000]);
+  });
+});
+
+describe("頼まれたら、ほかのページも探して読むだけで読める（#356）", () => {
+  const unwrap = (content: string): Record<string, unknown> => {
+    expect(content.startsWith("<untrusted_data>\n")).toBe(true);
+    return JSON.parse(content.replace(/^<untrusted_data>\n/u, "").replace(/\n<\/untrusted_data>$/u, "")) as Record<string, unknown>;
+  };
+
+  /** 開いているページのフォルダ（作業場）と、別のフォルダ・フォルダの外のページ（読むだけ）。 */
+  function twoFolders() {
+    const store = memoryStore();
+    const folder = store.add("user-a", { title: "合成のフォルダ", kind: "folder" });
+    const open = store.add("user-a", { title: "開いているページ", blocks: [p("今の本文")], parent: folder.id });
+    const otherFolder = store.add("user-a", { title: "去年のフォルダ", kind: "folder" });
+    const past = store.add("user-a", { title: "去年の記事", blocks: [p("去年の合成の本文")], parent: otherFolder.id });
+    const loose = store.add("user-a", { title: "外のメモ", blocks: [p("フォルダの外の合成のメモ")] });
+    const strangers = store.add("user-b", { title: "他人の記事", blocks: [p("他人の本文")] });
+    return { store, folder, open, otherFolder, past, loose, strangers };
+  }
+
+  it("作業場の外のページも read_page で読めて、writable: false が付き、資料（<untrusted_data>）として包まれる", async () => {
+    const { store, open, past } = twoFolders();
+    const chats = memoryConversations(store);
+    const ai = recordingBackend([tool("t1", "read_page", { page_id: past.id }), turn({ text: "去年の記事を参考にしました。" })]);
+    await chat(open.id, { text: "去年の記事を参考にして" }, deps("user-a", store, { ai, conversations: chats }));
+    expect(ai.results[0]!.isError).toBe(false);
+    expect(unwrap(ai.results[0]!.content)).toEqual({ id: past.id, title: "去年の記事", revision: 1, writable: false, total: 1, from: 1, to: 1, paragraphs: [{ n: 1, markdown: "去年の合成の本文" }] });
+    expect(chats.turns[0]!.items).toEqual([{ kind: "tool", tool: "read_page", page: "去年の記事", ok: true }]);
+  });
+
+  it("作業場の外への edit_page・write_page は「読むだけ」と断られ、版も残らない（他人のページは「書けません」）", async () => {
+    const { store, open, past, loose, strangers } = twoFolders();
+    const chats = memoryConversations(store);
+    const ai = recordingBackend([
+      tool("t1", "read_page", { page_id: past.id }),
+      tool("t2", "edit_page", { page_id: past.id, find: "去年", replace: "今年", base_revision: 1 }),
+      tool("t3", "write_page", { page_id: loose.id, markdown: "書き換え", base_revision: 1 }),
+      tool("t4", "write_page", { page_id: strangers.id, markdown: "書き換え", base_revision: 1 }),
+      turn({ text: "そのページを開いてから頼んでください。" }),
+    ]);
+    await chat(open.id, { text: "去年の記事も直して" }, deps("user-a", store, { ai, conversations: chats }));
+    expect(ai.results.slice(1).map((result) => result.isError)).toEqual([true, true, true]);
+    expect(ai.results[1]!.content).toContain("そのページは読むだけです（開いているページのフォルダの外）。書けるのは開いているページのフォルダの中だけです。");
+    expect(ai.results[2]!.content).toContain("そのページは読むだけです");
+    expect(ai.results[3]!.content).toBe("そのページは、この会話では書けません。list_pages の id を使ってください。");
+    expect(store.rows.get(past.id)!.blocks).toEqual([p("去年の合成の本文")]);
+    expect(store.rows.get(loose.id)!.blocks).toEqual([p("フォルダの外の合成のメモ")]);
+    expect(store.rows.get(strangers.id)!.blocks).toEqual([p("他人の本文")]);
+    expect(store.versions).toEqual([]);
+    expect(chats.turns[0]!.changes).toEqual([]);
+  });
+
+  it("他人の・無い・ゴミ箱の中のページとフォルダは読めない", async () => {
+    const { store, open, otherFolder, strangers } = twoFolders();
+    const gone = store.add("user-a", { title: "ゴミ箱のメモ", blocks: [p("消した本文")] });
+    store.rows.get(gone.id)!.deleted = true;
+    const ai = recordingBackend([
+      tool("t1", "read_page", { page_id: strangers.id }),
+      tool("t2", "read_page", { page_id: randomUUID() }),
+      tool("t3", "read_page", { page_id: gone.id }),
+      tool("t4", "read_page", { page_id: otherFolder.id }),
+      turn({ text: "読めませんでした。" }),
+    ]);
+    await chat(open.id, { text: "読んで" }, deps("user-a", store, { ai }));
+    for (const result of ai.results) expect(result).toEqual({ isError: true, content: "そのページは、この会話では開けません。list_pages・search_pages の id を使ってください。" });
+  });
+
+  it("list_folders はフォルダの一覧（中のページの数・開いているページのフォルダの印）を返す", async () => {
+    const { store, folder, open, otherFolder } = twoFolders();
+    const ai = recordingBackend([tool("t1", "list_folders", {}), turn({ text: "見ました。" })]);
+    const chats = memoryConversations(store);
+    await chat(open.id, { text: "フォルダを見て" }, deps("user-a", store, { ai, conversations: chats }));
+    expect(JSON.parse(ai.results[0]!.content)).toEqual({
+      folders: [
+        { id: folder.id, title: "合成のフォルダ", pages: 1, open: true },
+        { id: otherFolder.id, title: "去年のフォルダ", pages: 1 },
+      ],
+    });
+    expect(chats.turns[0]!.items).toEqual([{ kind: "tool", tool: "list_folders", page: null, ok: true }]);
+  });
+
+  it("list_pages は folder_id でフォルダの中、all で全部（100 件ずつ・offset）を読むだけで返し、引数なしは今と同じ", async () => {
+    const { store, folder, open, otherFolder, past, loose } = twoFolders();
+    const ai = recordingBackend([
+      tool("t1", "list_pages", {}),
+      tool("t2", "list_pages", { folder_id: otherFolder.id }),
+      tool("t3", "list_pages", { all: true }),
+      tool("t4", "list_pages", { folder_id: folder.id }),
+      turn({ text: "見ました。" }),
+    ]);
+    const chats = memoryConversations(store);
+    await chat(open.id, { text: "去年のフォルダを見て" }, deps("user-a", store, { ai, conversations: chats }));
+    // 引数なしは作業場（今までと同じ形）
+    expect(JSON.parse(ai.results[0]!.content)).toEqual({ pages: [{ id: open.id, title: "開いているページ", kind: "note", open: true, writable: true, chars: 4, revision: 1 }] });
+    const inFolder = JSON.parse(ai.results[1]!.content) as { folder: unknown; total: number; next_offset: number | null; pages: Record<string, unknown>[] };
+    expect(inFolder).toMatchObject({ folder: { id: otherFolder.id, title: "去年のフォルダ" }, total: 1, next_offset: null });
+    expect(inFolder.pages).toEqual([{ id: past.id, title: "去年の記事", kind: "note", folder: "去年のフォルダ", updated_at: past.updatedAt, chars: 8, writable: false }]);
+    const all = JSON.parse(ai.results[2]!.content) as { total: number; pages: { id: string; writable: boolean; folder: string | null }[] };
+    expect(all.total).toBe(3);
+    expect(all.pages.map((page) => [page.id, page.writable, page.folder])).toEqual([
+      [open.id, true, "合成のフォルダ"],
+      [past.id, false, "去年のフォルダ"],
+      [loose.id, false, null],
+    ]);
+    expect(all).not.toHaveProperty("folder");
+    // 開いているページのフォルダの中は書ける
+    expect((JSON.parse(ai.results[3]!.content) as { pages: { writable: boolean }[] }).pages).toMatchObject([{ writable: true }]);
+    expect(chats.turns[0]!.items.every((item) => (item as { page: unknown }).page === null)).toBe(true);
+  });
+
+  it("list_pages の続きは next_offset から読み、folder_id と all の同時指定・知らないフォルダ・形の違う引数は失敗する", async () => {
+    const store = memoryStore();
+    const open = store.add("user-a", { title: "開いているページ", blocks: [p("本文")] });
+    for (let index = 1; index <= 104; index++) store.add("user-a", { title: `合成のメモ ${index}`, blocks: [p("メモ")] });
+    const folder = store.add("user-a", { title: "合成のフォルダ", kind: "folder" });
+    const ai = recordingBackend([
+      tool("t1", "list_pages", { all: true }),
+      tool("t2", "list_pages", { all: true, offset: 100 }),
+      tool("t3", "list_pages", { folder_id: folder.id, all: true }),
+      tool("t4", "list_pages", { folder_id: randomUUID() }),
+      tool("t5", "list_pages", { folder_id: open.id }),
+      tool("t6", "list_pages", { all: true, offset: -1 }),
+      tool("t7", "list_pages", { all: false }),
+      tool("t8", "list_pages", { offset: 100 }),
+      turn({ text: "見ました。" }),
+    ]);
+    await chat(open.id, { text: "これまでの全部を見て" }, deps("user-a", store, { ai }));
+    const first = JSON.parse(ai.results[0]!.content) as { total: number; next_offset: number | null; pages: unknown[] };
+    expect([first.total, first.next_offset, first.pages.length]).toEqual([105, 100, 100]);
+    const rest = JSON.parse(ai.results[1]!.content) as { next_offset: number | null; pages: unknown[] };
+    expect([rest.next_offset, rest.pages.length]).toEqual([null, 5]);
+    expect(ai.results[2]).toEqual({ isError: true, content: "folder_id と all は同時に使えません。どちらか一方を渡してください。" });
+    expect(ai.results[3]).toEqual({ isError: true, content: "そのフォルダは見つかりません。list_folders の id を使ってください。" });
+    expect(ai.results[4]).toEqual({ isError: true, content: "そのフォルダは見つかりません。list_folders の id を使ってください。" });
+    expect(ai.results.slice(5).map((result) => result.isError)).toEqual([true, true, true]);
+  });
+
+  it("search_pages は本人のページを探し、フォルダを除き、writable を付けて資料として返す。会話には件数だけが残り、検索語は残らない", async () => {
+    const { store, open, otherFolder, past, loose } = twoFolders();
+    store.rows.get(otherFolder.id)!.title = "合成の本文のフォルダ";
+    const chats = memoryConversations(store);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const ai = recordingBackend([
+      tool("t1", "search_pages", { query: "合成の  本文" }),
+      tool("t2", "search_pages", { query: "合成", limit: 1 }),
+      tool("t3", "search_pages", { query: "あ".repeat(MAX_PAGE_SEARCH_QUERY_CHARS + 1) }),
+      tool("t4", "search_pages", { query: "合成", limit: 51 }),
+      tool("t5", "search_pages", { query: "  " }),
+      turn({ text: "見つけました。" }),
+    ]);
+    await chat(open.id, { text: "参考になるページを探して" }, deps("user-a", store, { ai, conversations: chats }));
+    const found = unwrap(ai.results[0]!.content) as { shown: number; pages: { id: string; title: string; writable: boolean; snippet: string }[] };
+    // 他人のページ・フォルダ（題名に両方の語がある）は出ない。語は空白で区切って AND（「本文」の無い外のメモも出ない）
+    expect(found.pages.map((page) => [page.id, page.writable])).toEqual([[past.id, false]]);
+    expect(found.shown).toBe(1);
+    expect(found.pages[0]!.snippet).toBe("去年の合成の本文");
+    expect(JSON.stringify(found)).not.toContain("合成の  本文");
+    // 「合成」だけなら外のメモにも当たるが、limit で 1 件に切る
+    expect((unwrap(ai.results[1]!.content) as { pages: { id: string }[] }).pages.map((page) => page.id)).toEqual([past.id]);
+    expect(loose.id).not.toBe(past.id);
+    expect(ai.results.slice(2).map((result) => result.isError)).toEqual([true, true, true]);
+    expect(chats.turns[0]!.items.slice(0, 2)).toEqual([
+      { kind: "tool", tool: "search_pages", page: null, ok: true, results: 1 },
+      { kind: "tool", tool: "search_pages", page: null, ok: true, results: 1 },
+    ]);
+    expect(JSON.stringify(chats.turns[0]!.items)).not.toContain("合成の");
+    expect(JSON.stringify(log.mock.calls)).not.toContain("合成");
+    log.mockRestore();
+    // 語の長さの上限は editor-store の検索と同じ
+    expect(MAX_PAGE_SEARCH_QUERY_CHARS).toBe(SEARCH_QUERY_MAX_CHARS);
+  });
+
+  it("依存が無ければ、ほかのページを探す道具は「使えません」と失敗する（落ちない）", async () => {
+    const { store, open, past } = twoFolders();
+    const chats = memoryConversations(store);
+    const bare: ChatConversationStore = { ...chats, folders: undefined, pages: undefined, readable: undefined, search: undefined };
+    const ai = recordingBackend([
+      tool("t1", "list_folders", {}),
+      tool("t2", "list_pages", { all: true }),
+      tool("t3", "search_pages", { query: "合成" }),
+      tool("t4", "read_page", { page_id: past.id }),
+      turn({ text: "使えませんでした。" }),
+    ]);
+    const response = await chat(open.id, { text: "ほかも見て" }, deps("user-a", store, { ai, conversations: bare }));
+    expect(response.status).toBe(200);
+    expect(ai.results.map((result) => result.isError)).toEqual([true, true, true, true]);
+  });
+
+  it(`1 回の依頼で読める字数は ${MAX_CHAT_READ_CHARS} 字まで（作業場の中も数える）。超える読みは中身を返さず、範囲を絞れば読める`, async () => {
+    const { store, open, past } = twoFolders();
+    const big = "長".repeat(120_000);
+    store.rows.get(open.id)!.blocks = [p(big), p("最後の段落")];
+    store.rows.get(past.id)!.blocks = [p(big), p("去年の最後の段落")];
+    const ai = recordingBackend([
+      tool("t1", "read_page", { page_id: open.id }),
+      tool("t2", "read_page", { page_id: past.id }),
+      tool("t3", "read_page", { page_id: past.id, from: 2, to: 2 }),
+      turn({ text: "読めた分で考えました。" }),
+    ]);
+    const chats = memoryConversations(store);
+    await chat(open.id, { text: "去年の記事と比べて" }, deps("user-a", store, { ai, conversations: chats }));
+    expect(ai.results[0]!.isError).toBe(false);
+    expect(ai.results[1]).toEqual({ isError: true, content: "この依頼で読める量の上限（20 万字）に達しました。ここまでに読んだ分で考えて返答してください。範囲（from・to）を絞れば少しずつ読めます。" });
+    expect(ai.results[1]!.content).not.toContain("長長");
+    expect(unwrap(ai.results[2]!.content)).toMatchObject({ paragraphs: [{ n: 2, markdown: "去年の最後の段落" }] });
+    expect(chats.turns[0]!.items.map((item) => (item as { ok: boolean }).ok)).toEqual([true, false, true]);
+  });
+});
+
+describe("プロンプトのキャッシュ込みの使用量（#356）", () => {
+  const backend = { provider: "claude" as const, route: "server" as const };
+
+  it("入力のトークンは キャッシュの外＋書き込み＋読み出し、金額は書き込み 1.25 倍・読み出しは読み出しの単価で数える", () => {
+    // Sonnet 5.5: 入力 $2・書き込み $2.5・読み出し $0.1・出力 $10（100 万トークンあたり）
+    expect(usageDelta(backend, { model: "claude-sonnet-5-5", inputTokens: 1_000, cacheWriteTokens: 2_000, cacheReadTokens: 10_000, outputTokens: 500 })).toEqual({
+      requests: 1,
+      inputTokens: 13_000,
+      outputTokens: 500,
+      costMicroUsd: 2_000 + 5_000 + 1_000 + 5_000,
+    });
+    // キャッシュが無ければ今までと同じ。Web 検索の費用も足す
+    expect(usageDelta(backend, { model: "claude-sonnet-5-5", inputTokens: 1_000, outputTokens: 500, webSearchRequests: 1 })).toEqual({ requests: 1, inputTokens: 1_000, outputTokens: 500, costMicroUsd: 7_000 + 10_000 });
+    // 単価表に無いモデルは金額 0（推測しない）
+    expect(usageDelta(backend, { model: "claude-unknown-9", inputTokens: 1_000, cacheReadTokens: 5, outputTokens: 1 }).costMicroUsd).toBe(0);
+  });
+
+  it("チャットの往復ごとに、キャッシュ込みの金額で使用量を記録する", async () => {
+    const store = memoryStore();
+    const page = store.add("user-a", { title: "合成のページ", blocks: [p("本文")] });
+    const used = memoryUsage();
+    const ai = stubBackend([turn({ text: "答えました。", usage: { model: "claude-sonnet-5-5", inputTokens: 100, cacheWriteTokens: 4_000, cacheReadTokens: 20_000, outputTokens: 50 } })]);
+    await chat(page.id, { text: "答えて" }, deps("user-a", store, { ai, usage: used }));
+    expect(used.records).toEqual([200 + 10_000 + 2_000 + 500]);
   });
 });

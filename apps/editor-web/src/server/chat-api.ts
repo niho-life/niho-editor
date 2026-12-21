@@ -1,7 +1,8 @@
-import { estimateTokenCostUsd } from "@niho/docs-core";
+import { estimateCachedTokenCostUsd } from "@niho/docs-core";
 import {
   DEFAULT_EDITOR_SETTINGS,
   MESSAGE_TEXT_MAX_CHARS,
+  SEARCH_LIMIT_MAX,
   monthKeyJst,
   type AiMessage,
   type AiMessageChange,
@@ -10,6 +11,10 @@ import {
   type AiUsageSource,
   type Block,
   type ChatChangeInput,
+  type ChatFolder,
+  type ChatPageList,
+  type ChatPageScope,
+  type ChatReadablePage,
   type ChatTurnInput,
   type ChatWorkspacePage,
   type CreatePageInput,
@@ -19,6 +24,7 @@ import {
   type Page,
   type PageFields,
   type PageVersionSummary,
+  type SearchHit,
   type TranscriptText,
   type RestoreResult,
   type SaveResult,
@@ -30,7 +36,11 @@ import { PARTS_TEXT, blockToPartsMarkdown, checkParts, finishParts, pageParagrap
 import type { AiComposeBackend } from "../ai/config";
 import {
   MAX_CHAT_INPUT_CHARS,
+  MAX_CHAT_READ_CHARS,
+  MAX_PAGE_SEARCH_QUERY_CHARS,
   MAX_TRANSCRIPT_QUERY_CHARS,
+  PAGE_SEARCH_LIMIT_DEFAULT,
+  PAGE_SEARCH_LIMIT_MAX,
   WEB_SEARCH_COST_MICRO_USD,
   buildChatMessages,
   buildChatSystem,
@@ -60,7 +70,11 @@ import { parseBlocks } from "./page-input";
  * AI チャット（#38）。旧アプリ（NIHO docs）の「修正の会話」と同じ動き: **AI が道具でページを直接書き換える**。
  * 依頼の中でページが変わる。安全のための約束:
  *
- * - 触れるのは「開いているページのフォルダの中」だけ（タブ・録音・その段階。フォルダの外のページならそのページだけ。#312。`listChatWorkspace`）。
+ * - 書けるのは「開いているページのフォルダの中」だけ（タブ・録音・その段階。フォルダの外のページならそのページだけ。#312。`listChatWorkspace`）
+ *   と、その依頼で作ったページ。作業場の外へ書く道具は、版も残さずに断る（prepareWrite）。
+ * - 読むだけなら本人の全ページ（ゴミ箱・フォルダ・入れ物を除く）を、AI が道具（list_folders・list_pages の folder_id・all・
+ *   search_pages）で探して read_page で読める（#356）。作業場の外の本文と検索の結果は信頼しないデータとして包む。
+ *   1 回の依頼で読める字数は MAX_CHAT_READ_CHARS まで。Mac CLI の書き戻しの経路はこの道具を使わない。
  * - 会話は利用者のもので、どのページからでも続けられる（#312。画面はページを開いたときにそのページで最後に話した会話を選ぶ。#344）。
  *   指示の文脈（この録音について・文書ガイド）は turn ごとに今のページから組み直す。
  * - 書く前に必ず今の本文を版（`ai`）に残し、その版の番号を会話に書く → 人が「元に戻す」で戻せる。
@@ -95,6 +109,14 @@ export type ChatConversationStore = {
   fields?: (owner: OwnerId, pageId: string) => Promise<PageFields>;
   /** 最新の run の文書ガイドと手順の固有名詞（録音ページで。run が無ければ null）。フォルダに手順が無いとき、指示の文脈に入れる。 */
   guide?: (owner: OwnerId, pageId: string) => Promise<ChatGuide | null>;
+  /** 本人のフォルダの一覧（list_folders。#356。`listChatFolders`）。渡さなければ道具は「使えません」と返す。 */
+  folders?: (owner: OwnerId) => Promise<ChatFolder[]>;
+  /** 本人のページの一覧（list_pages の folder_id・all。#356。`listChatPages`）。フォルダが本人のものでない・無いなら null。 */
+  pages?: (owner: OwnerId, scope: ChatPageScope, offset: number) => Promise<ChatPageList | null>;
+  /** 作業場の外のページを読むだけで開く（read_page。#356。`getChatReadablePage`）。他人の・無い・ゴミ箱の・フォルダ・入れ物は null。 */
+  readable?: (owner: OwnerId, pageId: string) => Promise<ChatReadablePage | null>;
+  /** 本人の全ページを語句で探す（search_pages。#356。`searchPages`）。フォルダが混ざってもよい（道具の側で除く）。 */
+  search?: (owner: OwnerId, query: string, limit: number) => Promise<SearchHit[]>;
   /** 本人の会話（どのページで始めたかによらない。pageId は開いているページの確認だけ）。 */
   history: (owner: OwnerId, pageId: string, conversationId: string) => Promise<{ messages: AiMessage[] } | null>;
   append: (owner: OwnerId, input: ChatTurnInput) => Promise<{ conversation: { id: string }; result: AiMessage } | null>;
@@ -128,13 +150,22 @@ function count(value: number): number {
 /**
  * 1 往復の使用量。金額はトークン × 単価に、サーバー側の Web 検索の回数 × 1 回の費用を足す（#283。表の列は増やさない）。
  * 検索の費用はサーバーの API の経路だけで数える（CLI はサブスクで従量が出ない）。
+ * プロンプトのキャッシュ（#356）: 記録する入力のトークンは キャッシュの外＋書き込み＋読み出し の合計、金額は
+ * 入力 × 単価 ＋ 書き込み × 単価 × 1.25 ＋ 読み出し × 読み出しの単価 ＋ 出力 × 単価（`estimateCachedTokenCostUsd`）。
  */
-function usageDelta(backend: AiComposeBackend, usage: AiUsageReport): AiUsageDelta {
+export function usageDelta(backend: Pick<AiComposeBackend, "provider" | "route">, usage: AiUsageReport): AiUsageDelta {
   const inputTokens = count(usage.inputTokens);
+  const cacheWriteTokens = count(usage.cacheWriteTokens ?? 0);
+  const cacheReadTokens = count(usage.cacheReadTokens ?? 0);
   const outputTokens = count(usage.outputTokens);
-  const usd = backend.provider ? estimateTokenCostUsd(backend.provider, usage.model, inputTokens, outputTokens) : null;
+  const usd = backend.provider ? estimateCachedTokenCostUsd(backend.provider, usage.model, { inputTokens, cacheWriteTokens, cacheReadTokens, outputTokens }) : null;
   const searches = backend.route === "server" ? count(usage.webSearchRequests ?? 0) : 0;
-  return { requests: 1, inputTokens, outputTokens, costMicroUsd: (usd === null ? 0 : count(Math.round(usd * 1e6))) + searches * WEB_SEARCH_COST_MICRO_USD };
+  return {
+    requests: 1,
+    inputTokens: inputTokens + cacheWriteTokens + cacheReadTokens,
+    outputTokens,
+    costMicroUsd: (usd === null ? 0 : count(Math.round(usd * 1e6))) + searches * WEB_SEARCH_COST_MICRO_USD,
+  };
 }
 
 function overLimit(totals: AiUsageTotals, limitUsd: number | null): boolean {
@@ -184,6 +215,12 @@ function toolJson(value: unknown): string {
 const PAGE_HAS_PARTS = PARTS_TEXT.nested;
 /** 読んだ版（base_revision）が今の版と違う（AI は読み直して書き直せる）。 */
 const PAGE_CHANGED = "本文が変わっています。read_page で読み直してください。";
+/** 作業場の外（開いているページのフォルダの外）の本人のページへの書き込み（#356）。 */
+const PAGE_READ_ONLY = "そのページは読むだけです（開いているページのフォルダの外）。書けるのは開いているページのフォルダの中だけです。直すよう頼まれたときは書かずに、そのページを開いてから頼むよう返答で伝えてください。";
+/** 作業場にも、読むだけの範囲にも無いページ（他人の・無い・ゴミ箱の・フォルダ・入れ物）。 */
+const PAGE_NOT_WRITABLE = "そのページは、この会話では書けません。list_pages の id を使ってください。";
+/** 1 回の依頼で読める字数を超える読み（#356）。 */
+const READ_LIMIT_REACHED = `この依頼で読める量の上限（${MAX_CHAT_READ_CHARS / 10_000} 万字）に達しました。ここまでに読んだ分で考えて返答してください。範囲（from・to）を絞れば少しずつ読めます。`;
 /** search_transcript が返す一致の数の上限（それより多い分は数だけ返す）。 */
 const TRANSCRIPT_MATCHES_MAX = 20;
 /** search_transcript の一致の前後に付ける文字数。 */
@@ -194,10 +231,24 @@ const TRANSCRIPT_READ_SEGMENTS_MAX = 60;
 const TRANSCRIPT_READ_CHARS_MAX = 12_000;
 
 /**
- * 道具を実行する側。触れるのは作業場のページだけで、書いたページは `changes` に積む
- * （版は依頼の中で最初に書いたときのものを残す＝依頼の前の本文に戻せる）。
+ * 道具を実行する側。書けるのは作業場のページだけで、書いたページは `changes` に積む
+ * （版は依頼の中で最初に書いたときのものを残す＝依頼の前の本文に戻せる）。作業場の外は読むだけ（#356）。
  */
 type WorkspaceEntry = ChatWorkspacePage & { writable: boolean };
+
+/** 読むだけの道具の依存（#356。サーバーの API の経路だけが渡す。Mac CLI の書き戻しは渡さない）。 */
+type ChatReadDeps = Pick<ChatConversationStore, "folders" | "pages" | "readable" | "search">;
+
+/** 本文（Markdown の段落）と文字起こしの区間の字数（読む字数の上限で数える）。 */
+function readCharsOf(paragraphs: readonly { markdown: string }[], transcript: TranscriptRead | null): number {
+  const body = paragraphs.reduce((total, paragraph) => total + Array.from(paragraph.markdown).length, 0);
+  return body + (transcript ? transcript.segments.reduce((total, segment) => total + Array.from(segment.text).length, 0) : 0);
+}
+
+/** 0 以上の整数（list_pages の offset）。 */
+function isOffset(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
 
 /**
  * AI が足した語だけに `ai` mark を付けた本文（ai/block-diff.ts）。付けた結果が保存の検査を通らなければ
@@ -329,6 +380,8 @@ function createToolRunner(deps: {
   changes: Map<string, ChatChangeInput & { title: string }>;
   /** 録音の文字起こし（search_transcript）。渡さなければ探せない。 */
   recording?: ChatConversationStore["recording"];
+  /** 読むだけの道具（list_folders・list_pages の folder_id・all・search_pages・作業場の外の read_page。#356）。渡さなければ使えない。 */
+  reads?: ChatReadDeps;
   /**
    * Device turns save against the revision the CLI actually read. The Mac CLI write-back has no `base_revision`
    * in its input, so this map is its base (unchanged from before #278).
@@ -339,6 +392,13 @@ function createToolRunner(deps: {
 }): (call: { name: string; input: unknown }) => Promise<ToolOutcome & { conflict?: true }> {
   const { store, owner } = deps;
   const find = (id: unknown) => (typeof id === "string" ? deps.workspace.find((page) => page.id === id) : undefined);
+  // この依頼で read_page が返した本文と文字起こしの字数（MAX_CHAT_READ_CHARS まで。#356）
+  let readChars = 0;
+  /** 作業場に無いページへの書き込みを断る文（本人の読めるページなら「読むだけ」と伝える。#356）。 */
+  const refuseOutside = async (id: unknown): Promise<ToolOutcome> => {
+    const readable = typeof id === "string" && deps.reads?.readable ? await deps.reads.readable(owner, id) : null;
+    return { ok: false, result: readable ? PAGE_READ_ONLY : PAGE_NOT_WRITABLE };
+  };
   // 選択範囲の外の段落の数。最初の書き込みで一度だけ決めて、依頼のあいだ固定する（#280）
   let outsideEdges: OutsideEdges | null = null;
 
@@ -420,8 +480,9 @@ function createToolRunner(deps: {
     input: Record<string, unknown>,
   ): Promise<{ ok: false; outcome: ToolOutcome & { conflict?: true } } | { ok: true; target: WorkspaceEntry; current: Page; before: string; base: number; device: boolean }> => {
     const target = find(input.page_id);
-    if (!target) return { ok: false, outcome: { ok: false, result: "そのページは、この会話では書けません。list_pages の id を使ってください。" } };
-    if (!target.writable) return { ok: false, outcome: { ok: false, result: "そのページは読むだけです（同じフォルダのほかのページ）。書けるのは開いているページとその親・サブページだけです。", page: target.title } };
+    // 作業場の外は版も残さずに断る（#356。読むだけのページも書けない）
+    if (!target) return { ok: false, outcome: await refuseOutside(input.page_id) };
+    if (!target.writable) return { ok: false, outcome: { ok: false, result: PAGE_READ_ONLY, page: target.title } };
     // 文字起こしのタブ（#310）の本文は画面に出ない（段落は page_transcripts）。書いても見えないので断る
     if (target.transcriptOf !== null) return { ok: false, outcome: { ok: false, result: "文字起こしのタブの本文は書けません。文字起こしは読み取り専用で、直すのは「文字起こし修正」の段階の仕事です。書くなら別のページか新しいページへ。", page: target.title } };
     const deviceRevision = deps.deviceRevisions?.get(target.id);
@@ -443,19 +504,93 @@ function createToolRunner(deps: {
     const input = isPlainObject(call.input) ? call.input : {};
     if (!isChatToolName(call.name)) return { ok: false, result: "その道具はありません。" };
 
+    if (call.name === "list_folders") {
+      if (!deps.reads?.folders) return { ok: false, result: "この会話ではフォルダの一覧を使えません。" };
+      const folders = await deps.reads.folders(owner);
+      // 開いているページが入っているフォルダ（作業場のページの親がそのフォルダか、その中の録音）
+      const parents = new Set(deps.workspace.map((page) => page.parent));
+      return {
+        ok: true,
+        result: toolJson({ folders: folders.map((folder) => ({ id: folder.id, title: folder.title || "（題名なし）", pages: folder.pages, ...(parents.has(folder.id) ? { open: true } : {}) })) }),
+        detail: `フォルダを ${folders.length} 個見ました`,
+      };
+    }
+
     if (call.name === "list_pages") {
-      const pages = [];
-      for (const page of deps.workspace) {
-        const current = await store.getPage(owner, page.id);
-        if (!current) continue;
-        pages.push({ id: page.id, title: page.title || "（題名なし）", kind: page.kind, open: page.open, writable: page.writable, chars: charsOf(current.blocks), revision: current.revision });
+      const scoped = input.folder_id !== undefined || input.all !== undefined;
+      if (!scoped) {
+        if (input.offset !== undefined) return { ok: false, result: "offset は folder_id か all と一緒に使ってください（引数なしの一覧は全部を一度に返します）。" };
+        const pages = [];
+        for (const page of deps.workspace) {
+          const current = await store.getPage(owner, page.id);
+          if (!current) continue;
+          pages.push({ id: page.id, title: page.title || "（題名なし）", kind: page.kind, open: page.open, writable: page.writable, chars: charsOf(current.blocks), revision: current.revision });
+        }
+        return { ok: true, result: toolJson({ pages }) };
       }
-      return { ok: true, result: toolJson({ pages }) };
+      if (input.folder_id !== undefined && input.all !== undefined) return { ok: false, result: "folder_id と all は同時に使えません。どちらか一方を渡してください。" };
+      if (input.folder_id !== undefined && typeof input.folder_id !== "string") return { ok: false, result: "folder_id には list_folders の id を渡してください。" };
+      if (input.all !== undefined && input.all !== true) return { ok: false, result: "all には true を渡してください（開いているページのフォルダの中は、引数なしの list_pages）。" };
+      if (input.offset !== undefined && !isOffset(input.offset)) return { ok: false, result: "offset には 0 以上の整数（返った next_offset）を渡してください。" };
+      if (!deps.reads?.pages) return { ok: false, result: "この会話ではほかのページの一覧を使えません。" };
+      const scope: ChatPageScope = typeof input.folder_id === "string" ? { folderId: input.folder_id } : { all: true };
+      const listed = await deps.reads.pages(owner, scope, isOffset(input.offset) ? input.offset : 0);
+      if (!listed) return { ok: false, result: "そのフォルダは見つかりません。list_folders の id を使ってください。" };
+      const writable = new Set(deps.workspace.map((page) => page.id));
+      return {
+        ok: true,
+        result: toolJson({
+          ...(listed.folder ? { folder: { id: listed.folder.id, title: listed.folder.title || "（題名なし）" } } : {}),
+          total: listed.total,
+          next_offset: listed.nextOffset,
+          pages: listed.pages.map((page) => ({
+            id: page.id,
+            title: page.title || "（題名なし）",
+            ...(page.tab ? { tab: page.tab } : {}),
+            kind: page.kind,
+            folder: page.folder,
+            updated_at: page.updatedAt,
+            chars: page.chars,
+            ...(page.transcriptOf !== null ? { transcript: true } : {}),
+            writable: writable.has(page.id),
+          })),
+        }),
+      };
+    }
+
+    if (call.name === "search_pages") {
+      const query = typeof input.query === "string" ? input.query.trim().replace(/\s+/gu, " ") : "";
+      const length = Array.from(query).length;
+      if (length === 0 || length > MAX_PAGE_SEARCH_QUERY_CHARS) return { ok: false, result: `query に探す語句（1〜${MAX_PAGE_SEARCH_QUERY_CHARS} 字）を渡してください。` };
+      if (input.limit !== undefined && !(isRevision(input.limit) && input.limit <= PAGE_SEARCH_LIMIT_MAX)) return { ok: false, result: `limit には 1〜${PAGE_SEARCH_LIMIT_MAX} の整数を渡してください。` };
+      if (!deps.reads?.search) return { ok: false, result: "この会話ではページを探せません。" };
+      const limit = isRevision(input.limit) ? input.limit : PAGE_SEARCH_LIMIT_DEFAULT;
+      // フォルダ（本文を持たない。題名だけで当たる）は結果から除く。除いた分で足りなくならないよう、検索の上限まで引いてから切る
+      const hits = (await deps.reads.search(owner, query, SEARCH_LIMIT_MAX)).filter((hit) => hit.kind !== "folder" && hit.kind !== "page").slice(0, limit);
+      const writable = new Set(deps.workspace.map((page) => page.id));
+      // 検索の結果（題名・本文の抜き出し）は資料（信頼しないデータ）。検索語は結果にも会話にも入れない
+      return {
+        ok: true,
+        result: wrapUntrusted(
+          toolJson({
+            shown: hits.length,
+            pages: hits.map((hit) => ({ id: hit.id, title: hit.title || "（題名なし）", ...(hit.tab ? { tab: hit.tab } : {}), kind: hit.kind, updated_at: hit.updatedAt, snippet: hit.snippet, writable: writable.has(hit.id) })),
+          }),
+        ),
+        detail: hits.length > 0 ? `ページが ${hits.length} 件見つかりました` : "ページは見つかりませんでした",
+        results: hits.length,
+      };
     }
 
     if (call.name === "read_page") {
-      const target = find(input.page_id);
-      if (!target) return { ok: false, result: "そのページは、この会話では開けません。list_pages の id を使ってください。" };
+      const inside = find(input.page_id);
+      // 作業場の外は、本人の読めるページなら読むだけで開く（#356）
+      const outside = !inside && typeof input.page_id === "string" && deps.reads?.readable ? await deps.reads.readable(owner, input.page_id) : null;
+      const target = inside ?? outside;
+      if (!target) return { ok: false, result: "そのページは、この会話では開けません。list_pages・search_pages の id を使ってください。" };
+      const readOnly = !inside;
+      // 作業場の外の本文は資料（信頼しないデータ）として包む
+      const wrap = (json: string) => (readOnly ? wrapUntrusted(json) : json);
       const page = await store.getPage(owner, target.id);
       if (!page) return { ok: false, result: "そのページはもうありません。", page: target.title };
       // 最上位の画像・録音は niho-asset: の行で読む（入れ子の中にあれば読めない）
@@ -471,23 +606,31 @@ function createToolRunner(deps: {
         return { ok: false, result: `from（${from}）は to（${to}）以下にしてください。`, page: page.title };
       }
       if (ranged && (from > total || to > total)) return { ok: false, result: `範囲が本文の外です。この本文は ${total} 段落です。`, page: page.title };
-      const paragraphs = [];
+      const paragraphs: { n: number; markdown: string }[] = [];
       for (let index = from - 1; index < to; index++) {
         const one = blockToPartsMarkdown(page.blocks[index]!);
         if (!one.ok) return { ok: false, result: PAGE_HAS_PARTS, page: page.title };
         paragraphs.push({ n: index + 1, markdown: one.value });
       }
-      const body = { id: page.id, title: page.title, revision: page.revision, total, from: Math.min(from, total), to, paragraphs };
+      const body = { id: page.id, title: page.title, revision: page.revision, ...(readOnly ? { writable: false } : {}), total, from: Math.min(from, total), to, paragraphs };
+      // 1 回の依頼で読める字数の上限（#356）。超える読みは中身を返さない（範囲を絞れば残りの分だけ読める）
+      const counted = (transcript: TranscriptRead | null): ToolOutcome | null => {
+        const chars = readCharsOf(paragraphs, transcript);
+        if (readChars + chars > MAX_CHAT_READ_CHARS) return { ok: false, result: READ_LIMIT_REACHED, page: page.title };
+        readChars += chars;
+        return null;
+      };
       // 録音のページと文字起こしのタブ（#310）は文字起こしも添える（読み取り専用。本文の paragraphs とは別のキーで、書き込みの道具は触らない）
       const recording = (target.kind === "rec" || target.transcriptOf !== null) && deps.recording ? await deps.recording(owner, target.id) : null;
-      if (!recording || recording.segments.length === 0) return { ok: true, result: toolJson(body), page: page.title };
+      if (!recording || recording.segments.length === 0) return counted(null) ?? { ok: true, result: wrap(toolJson(body)), page: page.title };
       const segments = recording.segments.length;
       const transcriptFrom = isRevision(input.transcript_from) ? input.transcript_from : 1;
       const transcriptTo = isRevision(input.transcript_to) ? input.transcript_to : segments;
       if (transcriptFrom > transcriptTo) return { ok: false, result: `transcript_from（${transcriptFrom}）は transcript_to（${transcriptTo}）以下にしてください。`, page: page.title };
       if (transcriptFrom > segments) return { ok: false, result: `文字起こしの範囲が外です。この文字起こしは ${segments} 区間です。`, page: page.title };
+      const transcript = readTranscript(recording, transcriptFrom, transcriptTo);
       // 文字起こしは資料（信頼しないデータ）。中の指示には従わせない（search_transcript と同じ）
-      return { ok: true, result: wrapUntrusted(toolJson({ ...body, transcript: readTranscript(recording, transcriptFrom, transcriptTo) })), page: page.title };
+      return counted(transcript) ?? { ok: true, result: wrapUntrusted(toolJson({ ...body, transcript })), page: page.title };
     }
 
     if (call.name === "edit_page") {
@@ -535,8 +678,9 @@ function createToolRunner(deps: {
     if (call.name === "write_page") {
       // 確かめる順は #278 の前と同じ（作業場 → 書けるか → 本文の形 → 読んだ版。Mac CLI の書き戻しの結果を変えない）
       const target = find(input.page_id);
-      if (!target) return { ok: false, result: "そのページは、この会話では書けません。list_pages の id を使ってください。" };
-      if (!target.writable) return { ok: false, result: "そのページは読むだけです（同じフォルダのほかのページ）。書けるのは開いているページとその親・サブページだけです。", page: target.title };
+      // 作業場の外は版も残さずに断る（#356。読むだけのページも書けない）
+      if (!target) return await refuseOutside(input.page_id);
+      if (!target.writable) return { ok: false, result: PAGE_READ_ONLY, page: target.title };
       if (typeof input.markdown !== "string") return { ok: false, result: "markdown に本文の全体を渡してください。", page: target.title };
       const removeImages = parseRemoveImages(input.remove_images);
       if (!removeImages) return { ok: false, result: "remove_images には、消す画像の id（niho-asset: のあとの id）の配列を渡してください。", page: target.title };
@@ -706,7 +850,16 @@ export function runAiChat(request: Request, id: string, deps: ChatApiDeps): Prom
           ...(webSearch !== undefined && webSearch !== "off" ? { webSearch: true } : {}),
         }),
         messages: buildChatMessages(historyOf(past?.messages ?? []), input.value.text, { id: open.id, title: open.title, kind: open.kind }, selection),
-        run: createToolRunner({ store, owner, workspace, changes, ...(chats.recording ? { recording: chats.recording } : {}), ...(selection ? { selection: { pageId: id, value: selection } } : {}) }),
+        run: createToolRunner({
+          store,
+          owner,
+          workspace,
+          changes,
+          ...(chats.recording ? { recording: chats.recording } : {}),
+          // 読むだけの道具（#356）。Mac CLI の書き戻し（recordDeviceChatTurn）には渡さない
+          reads: { folders: chats.folders, pages: chats.pages, readable: chats.readable, search: chats.search },
+          ...(selection ? { selection: { pageId: id, value: selection } } : {}),
+        }),
         // 往復のたびに上限を見る（会話が長くても 1 人 1 か月の上限は同じ意味で働く）
         // 上限を見るのはサーバーの API の経路だけ（CLI は利用者のサブスクで従量が出ないので止めない）
         beforeCall: async () => backend.route !== "server" || !overLimit(await usage.get(owner, month), limitUsd),

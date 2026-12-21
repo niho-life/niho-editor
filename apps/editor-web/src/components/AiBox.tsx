@@ -148,7 +148,9 @@ export function aiFailText(code: string | null): string {
 }
 
 export const AI_TOOL_TEXT: Record<string, string> = {
+  list_folders: "フォルダを見ました",
   list_pages: "ページを見ました",
+  search_pages: "ページを探しました",
   read_page: "読みました",
   edit_page: "直しました",
   write_page: "書き換えました",
@@ -161,7 +163,9 @@ export const AI_TOOL_TEXT: Record<string, string> = {
 /** 作業中の薄い 1 行（道具の実行の前に出し、次の出来事まで残す）。サーバーが `detail` を付けたときはそちらを出す。 */
 export const AI_WORK_TEXT: Record<string, string> = {
   read_page: "本文を読んでいます…",
+  list_folders: "フォルダを見ています…",
   list_pages: "ページを見ています…",
+  search_pages: "ページを探しています…",
   edit_page: "本文の一部を直しています…",
   write_page: "書いています…",
   create_page: "ページを作っています…",
@@ -208,6 +212,8 @@ export function addLiveEvent(turn: AiLiveTurn, event: AiChatEvent): AiLiveTurn {
 export function aiItemText(item: { kind: "narration"; text: string } | { kind: "tool"; tool: string; page: string | null; ok: boolean; paragraphs?: number[]; results?: number }): string {
   if (item.kind === "narration") return item.text;
   if (item.tool === "web_search") return item.ok ? `${AI_TOOL_TEXT.web_search}${item.results === undefined ? "" : `（${item.results} 件）`}` : `${AI_TOOL_TEXT.web_search}（できませんでした）`;
+  // ページの検索（#356）は件数だけ（検索語は会話に残さない）
+  if (item.tool === "search_pages") return item.ok ? `${AI_TOOL_TEXT.search_pages}${item.results === undefined ? "" : `（${item.results} 件）`}` : `${AI_TOOL_TEXT.search_pages}（できませんでした）`;
   const paragraphs = item.paragraphs ?? [];
   const target = paragraphs.length === 0 ? "" : paragraphs.length <= 3 ? `第 ${paragraphs.join("・")} 段落を` : `第 ${paragraphs[0]}〜${paragraphs.at(-1)} 段落を`;
   const what = `${target}${AI_TOOL_TEXT[item.tool] ?? item.tool}`;
@@ -220,7 +226,7 @@ type Busy = "working" | "saving" | "undoing" | "compact" | "step" | null;
 type PickedRange = { range: { from: number; to: number }; doc: PmNode };
 /** AI へ渡す選択範囲（サーバー経路の `selection` と、CLI へ渡す選んだ文字の全部）。 */
 type SentSelection = { selection: ChatSelection; fullText: string };
-/** `canLogin`: 殻が画面からの CLI のログインを持つ（`features.cliLogin`）。旧版の殻・読めないときは false（ターミナルの案内）。 */
+/** `canLogin`: 殻が画面からの CLI のログインを持つ（`features.cliLogin`）。旧版の殻・読めないときは false。 */
 type MacState = { mode: "loading" | "error" } | { mode: "ready"; shell: ShellBridge; engines: ShellAiEngine[]; canLogin: boolean };
 /** 実行先の行のログイン（同時に 1 つ）。待っている間と、終わったあとの結果の文。 */
 type MacLogin = { engine: ShellAiEngineName; phase: "waiting" } | { engine: ShellAiEngineName; phase: "done"; text: string };
@@ -749,10 +755,12 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
 
   /** ターミナルで打つコマンドをコピーする。コピーできなくてもコマンドは見えているので、選んでコピーしてもらう。 */
   const copyMacLoginCommand = async (engine: ShellAiEngineName) => {
+    const command = MAC_LOGIN_COMMAND[engine];
+    if (!command) return;
     const generation = generationRef.current;
     let ok = false;
     try {
-      await navigator.clipboard.writeText(MAC_LOGIN_COMMAND[engine]);
+      await navigator.clipboard.writeText(command);
       ok = true;
     } catch {
       ok = false;
@@ -1694,6 +1702,7 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
                     const waiting = macLogin?.phase === "waiting" && macLogin.engine === engine.engine;
                     const result = macLogin?.phase === "done" && macLogin.engine === engine.engine ? macLogin.text : null;
                     const copied = macCopied?.engine === engine.engine ? macCopied : null;
+                    const loginCommand = MAC_LOGIN_COMMAND[engine.engine];
                     return (
                       <div key={engine.engine} className="es-ai-engine-row">
                         <label className="es-ai-engine-option">
@@ -1709,10 +1718,14 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
                           <div className="es-ai-login">
                             <button type="button" className="es-ai-link" disabled={busy !== null || macLogin?.phase === "waiting"} onClick={() => void startMacLogin(engine.engine)}>{MAC_LOGIN_TEXT.button}</button>
                           </div>
-                        ) : login === "terminal" ? (
+                        ) : login === "update" ? (
+                          <div className="es-ai-login">
+                            <p>{MAC_LOGIN_TEXT.codexHomeUpdate}</p>
+                          </div>
+                        ) : login === "terminal" && loginCommand ? (
                           <div className="es-ai-login">
                             <p>{macLoginTerminalText(engine.engine)}</p>
-                            <code className="es-ai-login-command">{MAC_LOGIN_COMMAND[engine.engine]}</code>
+                            <code className="es-ai-login-command">{loginCommand}</code>
                             <div className="es-ai-login-actions">
                               <button type="button" className="es-ai-link" onClick={() => void copyMacLoginCommand(engine.engine)}>{copied?.ok ? MAC_LOGIN_TEXT.copied : MAC_LOGIN_TEXT.copy}</button>
                             </div>

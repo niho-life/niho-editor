@@ -456,6 +456,150 @@ export async function listChatWorkspace(db: Queryable, owner: OwnerId, pageId: s
   return pages.some((page) => page.open) ? pages : null;
 }
 
+/**
+ * AI チャットが**読むだけ**で見られる範囲（#356。オーナー決定 2026-12-21）: 本人の全ページ（ゴミ箱・フォルダ・入れ物を除く）。
+ * 最初から渡さず、AI が頼まれたときに道具（list_folders・list_pages・search_pages・read_page）で探して読む。
+ * 書けるのは今のまま作業場（listChatWorkspace）だけで、書き込みの守りは呼び出し側（apps/editor-web の chat-api.ts）が持つ。
+ * どの口も owner と `deleted_at IS NULL` で絞る（他人のページ・ゴミ箱のページは出ない）。
+ */
+
+/** フォルダ 1 つ（list_folders）。`pages` はフォルダの中のページの数（listChatWorkspace と同じ決まりで数える）。 */
+export type ChatFolder = { id: string; title: string; pages: number };
+
+/** list_folders で返すフォルダの数の上限（並びの順の先頭から）。 */
+export const CHAT_FOLDER_LIST_LIMIT = 200;
+/** list_pages（フォルダ・全部）が 1 回で返すページの数。続きは `nextOffset` から読む。 */
+export const CHAT_PAGE_LIST_LIMIT = 100;
+
+/**
+ * フォルダ `$2` の中（listChatWorkspace と同じ決まり）: フォルダに直に並ぶページ（タブ）と、フォルダの中の録音の下の段階。
+ * `p` は pages の行。
+ */
+const IN_FOLDER = `(p.parent = $2 OR p.parent IN (SELECT r.id FROM pages r WHERE r.owner = $1 AND r.deleted_at IS NULL AND r.kind = 'rec' AND r.parent = $2))`;
+
+/** 文字起こしのタブなら元の録音のタブの id（listChatWorkspace と同じ）。 */
+const TRANSCRIPT_OF = `(SELECT t.recording_page_id FROM page_transcripts t WHERE t.owner = p.owner AND t.page_id = p.id)`;
+
+/**
+ * 本人のフォルダの一覧（一覧の上の段と同じ並び: 手動の並び → 更新の新しい順 → id）。各フォルダの中のページの数つき。
+ * CHAT_FOLDER_LIST_LIMIT を超える分は返さない。
+ */
+export async function listChatFolders(db: Queryable, owner: OwnerId): Promise<ChatFolder[]> {
+  assertOwner(owner);
+  const result = await db.query<{ id: string; title: string; pages: string | number }>(
+    `SELECT f.id, f.title,
+            (SELECT count(*) FROM pages p
+              WHERE p.owner = $1 AND p.deleted_at IS NULL AND p.kind NOT IN ('folder', 'page')
+                AND (p.parent = f.id OR p.parent IN (SELECT r.id FROM pages r WHERE r.owner = $1 AND r.deleted_at IS NULL AND r.kind = 'rec' AND r.parent = f.id))) AS pages
+       FROM pages f
+      WHERE f.owner = $1 AND f.deleted_at IS NULL AND f.kind = 'folder'
+      ORDER BY f.sort_order, f.updated_at DESC, f.id
+      LIMIT $2`,
+    [owner, CHAT_FOLDER_LIST_LIMIT],
+  );
+  return result.rows.map((row) => ({ id: row.id, title: row.title, pages: Number(row.pages) }));
+}
+
+/** list_pages で見る範囲: フォルダの中か、本人の全ページ。 */
+export type ChatPageScope = { folderId: string } | { all: true };
+
+/** 読むだけの一覧の 1 行。`chars` は本文の字数の概算（検索の列から数える。文字起こしのタブの文字起こしは数えない）。 */
+export type ChatListedPage = {
+  id: string;
+  title: string;
+  /** タブの名前（`tab_name`。無ければ null）。 */
+  tab: string | null;
+  kind: string;
+  /** 入っているフォルダの題名（録音の下の段階は録音のフォルダ）。フォルダの外なら null。 */
+  folder: string | null;
+  updatedAt: string;
+  chars: number;
+  transcriptOf: string | null;
+};
+
+export type ChatPageList = {
+  /** フォルダの中を見たときのそのフォルダ（全部のときは null）。 */
+  folder: { id: string; title: string } | null;
+  total: number;
+  /** 続きの offset（終わりなら null）。 */
+  nextOffset: number | null;
+  pages: ChatListedPage[];
+};
+
+/**
+ * 本人のページの一覧（1 回 CHAT_PAGE_LIST_LIMIT 件、`offset` から）。フォルダの中（作った順）か、全部（更新の新しい順）。
+ * フォルダが本人のものでない・無い・ゴミ箱の中・フォルダでないなら null。
+ */
+export async function listChatPages(db: Queryable, owner: OwnerId, scope: ChatPageScope, offset = 0): Promise<ChatPageList | null> {
+  assertOwner(owner);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new RangeError("editor-store: offset must be a non-negative integer");
+  let folder: { id: string; title: string } | null = null;
+  if ("folderId" in scope) {
+    if (!isPageId(scope.folderId)) return null;
+    const found = await db.query<{ id: string; title: string }>("SELECT id, title FROM pages WHERE owner = $1 AND id = $2 AND deleted_at IS NULL AND kind = 'folder'", [owner, scope.folderId]);
+    folder = found.rows[0] ?? null;
+    if (!folder) return null;
+  }
+  // 範囲と並びは固定の文字列（値はすべてパラメータ）
+  const where = `p.owner = $1 AND p.deleted_at IS NULL AND p.kind NOT IN ('folder', 'page')${folder ? ` AND ${IN_FOLDER}` : ""}`;
+  const order = folder ? "p.created_at, p.id" : "p.updated_at DESC, p.id";
+  const scopeParams: unknown[] = folder ? [owner, folder.id] : [owner];
+  const at = scopeParams.length;
+  const counted = await db.query<{ total: string | number }>(`SELECT count(*) AS total FROM pages p WHERE ${where}`, scopeParams);
+  const total = Number(counted.rows[0]?.total ?? 0);
+  const result = await db.query<{
+    id: string;
+    title: string;
+    tab_name: string | null;
+    kind: string;
+    folder: string | null;
+    updated_at: Date;
+    chars: number;
+    transcript_of: string | null;
+  }>(
+    `SELECT p.id, p.title, p.tab_name, p.kind, f.title AS folder, p.updated_at,
+            greatest(char_length(p.search_text) - char_length(p.title) - 1, 0) AS chars,
+            ${TRANSCRIPT_OF} AS transcript_of
+       FROM pages p
+       LEFT JOIN pages up ON up.owner = p.owner AND up.id = p.parent AND up.deleted_at IS NULL
+       LEFT JOIN pages f ON f.owner = p.owner AND f.deleted_at IS NULL AND f.kind = 'folder'
+                        AND f.id = CASE WHEN up.kind = 'folder' THEN up.id WHEN up.kind = 'rec' THEN up.parent END
+      WHERE ${where}
+      ORDER BY ${order}
+      LIMIT $${at + 1} OFFSET $${at + 2}`,
+    [...scopeParams, CHAT_PAGE_LIST_LIMIT, offset],
+  );
+  const pages = result.rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    tab: row.tab_name ?? null,
+    kind: row.kind,
+    folder: row.folder ?? null,
+    updatedAt: row.updated_at.toISOString(),
+    chars: Number(row.chars),
+    transcriptOf: row.transcript_of ?? null,
+  }));
+  const next = offset + pages.length;
+  return { folder, total, nextOffset: pages.length > 0 && next < total ? next : null, pages };
+}
+
+/** 読むだけで開けるページ（read_page が作業場の外のページを読むとき）。 */
+export type ChatReadablePage = { id: string; title: string; kind: string; parent: string | null; transcriptOf: string | null };
+
+/** 本人の・ゴミ箱でない・フォルダ／入れ物でないページ。それ以外（他人・無い・ゴミ箱・フォルダ・入れ物）は null。 */
+export async function getChatReadablePage(db: Queryable, owner: OwnerId, pageId: string): Promise<ChatReadablePage | null> {
+  assertOwner(owner);
+  if (!isPageId(pageId)) return null;
+  const result = await db.query<{ id: string; title: string; kind: string; parent: string | null; transcript_of: string | null }>(
+    `SELECT p.id, p.title, p.kind, p.parent, ${TRANSCRIPT_OF} AS transcript_of
+       FROM pages p
+      WHERE p.owner = $1 AND p.id = $2 AND p.deleted_at IS NULL AND p.kind NOT IN ('folder', 'page')`,
+    [owner, pageId],
+  );
+  const row = result.rows[0];
+  return row ? { id: row.id, title: row.title, kind: row.kind, parent: row.parent, transcriptOf: row.transcript_of ?? null } : null;
+}
+
 /** 開いているページの文脈の手がかり（指示の文脈を turn ごとに組み直すため。#312）。 */
 export type ChatContextOf = {
   /** このページが元にしている録音（録音そのもの・録音の下の段階・文字起こしや手順から作られたタブの系譜をたどる）。無ければ null。 */

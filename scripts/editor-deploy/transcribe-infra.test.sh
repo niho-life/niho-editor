@@ -44,7 +44,7 @@ tasks_sa="niho-editor-tasks@$project.iam.gserviceaccount.com"
 runner_sa="niho-editor-runner@$project.iam.gserviceaccount.com"
 # One transcription takes up to 20 minutes: fewer attempts, a longer backoff and fewer at once than the steps queue.
 queue_flags="--location $region --max-attempts=3 --min-backoff=60s --max-backoff=300s --max-concurrent-dispatches=3"
-job_flags="--location $region --schedule */5 * * * * --time-zone Asia/Tokyo --uri $url/api/internal/transcription/sweep --http-method post --oidc-service-account-email $tasks_sa --oidc-token-audience $url --attempt-deadline 300s --max-retry-attempts 0 --description NIHO editor transcription (#36): requeue lost tasks and fail stranded runs"
+job_flags="--location $region --schedule */5 * * * * --time-zone Asia/Tokyo --uri $url/api/internal/transcription/sweep --http-method post --oidc-service-account-email $tasks_sa --oidc-token-audience $url --attempt-deadline 300s --max-retry-attempts 3 --max-retry-duration 0s --min-backoff 10s --max-backoff 60s --max-doublings 2 --description NIHO editor transcription (#36): requeue lost tasks and fail stranded runs"
 g="--project $project --quiet"
 
 # Nothing exists yet: everything is created.

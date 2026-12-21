@@ -4,14 +4,18 @@ import {
   chatContextOf,
   getAiUsage,
   getChatChanges,
+  getChatReadablePage,
   getConversation,
   getEditorSettings,
   getPageFields,
   getRunGuide,
+  listChatFolders,
+  listChatPages,
   listChatWorkspace,
   markChangesUndone,
   readTranscriptText,
   recordAiUsage,
+  searchPages,
 } from "@niho/editor-store";
 import { monthlyLimitUsd, resolveAiCompose } from "../ai/config";
 import { getAuthProvider } from "../auth";
@@ -46,6 +50,11 @@ export const chatDeps: ChatApiDeps = {
       recording: (owner, pageId) => readTranscriptText(pool, owner, pageId),
       fields: (owner, pageId) => getPageFields(pool, owner, pageId),
       guide: (owner, pageId) => getRunGuide(pool, owner, pageId),
+      // 読むだけの道具（#356）: 本人の全ページ（ゴミ箱・フォルダ・入れ物を除く）を探して読む
+      folders: (owner) => listChatFolders(pool, owner),
+      pages: (owner, scope, offset) => listChatPages(pool, owner, scope, offset),
+      readable: (owner, pageId) => getChatReadablePage(pool, owner, pageId),
+      search: (owner, query, limit) => searchPages(pool, owner, query, { limit }),
       history: (owner, pageId, conversationId) => getConversation(pool, owner, pageId, conversationId),
       append: (owner, input) => appendChatTurn(pool, owner, input),
       changes: (owner, pageId, messageId) => getChatChanges(pool, owner, pageId, messageId),

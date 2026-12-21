@@ -231,7 +231,7 @@ Cloud Scheduler niho-editor-steps-sweep ── 5 分おき POST /api/internal/st
 | --- | --- | --- |
 | Cloud Tasks キュー | `niho-editor-steps` | 最大 5 回・10〜300 秒の間隔で再試行・同時 5 本。1 つの task は最大 30 分（`dispatchDeadline`）。段階の再試行の間隔は 10・20・40 秒（`defaultRetryDelaySeconds`）で、掃除の 5 分より短い |
 | サービスアカウント | `niho-editor-tasks`（deploy.env の `TASKS_SA`） | task と掃除の OIDC トークンの身元だけ。**どの資源の権限も持たない** |
-| Cloud Scheduler | `niho-editor-steps-sweep` | `*/5 * * * *`（Asia/Tokyo）・試行の期限 300 秒・再試行なし |
+| Cloud Scheduler | `niho-editor-steps-sweep` | `*/5 * * * *`（Asia/Tokyo）・試行の期限 300 秒・失敗した起動は 3 回まで再試行 |
 | 権限 | 実行 ID（`niho-editor-runner`） | キューへの `roles/cloudtasks.enqueuer` と、`niho-editor-tasks` への `roles/iam.serviceAccountUser`（task に OIDC を付けるため） |
 
 サービスは誰でも呼べる設定のまま（invoker の IAM は使わない）なので、worker の route が自分で Google の ID トークンを検証する（`apps/editor-web/src/server/google-oidc.ts`）: アルゴリズムは RS256 だけ、鍵は Google の JWKS（固定の URL）、`iss` は Google、`aud` は run.app の URL と完全一致、期限は時計のずれ 60 秒まで、`email` は `niho-editor-tasks` と完全一致かつ確認済み。通らない要求は本文を読まずに 401、`Origin` の付いた要求（ブラウザ）は 403。キュー・サービスアカウント・Scheduler のジョブはラベルを付けられない（費用は §8 のとおり小さい）。
@@ -260,7 +260,7 @@ Cloud Scheduler niho-editor-steps-sweep ── 5 分おき POST /api/internal/st
 
 ### 有効にする
 
-1. `scripts/editor-deploy/gcp-bootstrap.sh resources`（中で `steps-infra.sh` を呼ぶ。`scripts/editor-deploy/steps-infra.sh` だけでもよい）: API・キュー・サービスアカウント・権限・Scheduler を冪等に作る（あるものは更新）。Scheduler は作った時から 5 分おきに呼ぶが、次の 2 つが済むまでは worker の route が 404 を返す（ジョブの失敗として残るだけで、再試行しない）。
+1. `scripts/editor-deploy/gcp-bootstrap.sh resources`（中で `steps-infra.sh` を呼ぶ。`scripts/editor-deploy/steps-infra.sh` だけでもよい）: API・キュー・サービスアカウント・権限・Scheduler を冪等に作る（あるものは更新）。Scheduler は作った時から 5 分おきに呼ぶが、次の 2 つが済むまでは worker の route が 404 を返す（再試行しても 404 のままで、ジョブの失敗として残るだけ）。
 2. `deploy.env` に `STEPS_MODE=cloud-tasks`
 3. `scripts/editor-deploy/deploy.sh`（コードが同じなら `--no-build`）: 環境変数を足し、smoke で worker の route が OIDC トークンなしで 401 を返すことを確かめる。
 
@@ -328,7 +328,7 @@ Cloud Scheduler niho-editor-steps-sweep ── 5 分おき POST /api/internal/st
 
 ### 有効にする
 
-1. （初回だけ）`scripts/editor-deploy/gcp-bootstrap.sh resources` — Secret `niho-editor-deepgram-key` を版なしで作り、実行 ID に `roles/secretmanager.secretAccessor` を付ける。あわせて呼び出し口の資源（`transcribe-infra.sh`。キュー・サービスアカウント・掃除の Scheduler）も冪等に作る。Scheduler は作った時から 5 分おきに呼ぶが、次の 4 つが済むまでは worker の route が 404 を返す（ジョブの失敗として残るだけで、再試行しない）。
+1. （初回だけ）`scripts/editor-deploy/gcp-bootstrap.sh resources` — Secret `niho-editor-deepgram-key` を版なしで作り、実行 ID に `roles/secretmanager.secretAccessor` を付ける。あわせて呼び出し口の資源（`transcribe-infra.sh`。キュー・サービスアカウント・掃除の Scheduler）も冪等に作る。Scheduler は作った時から 5 分おきに呼ぶが、次の 4 つが済むまでは worker の route が 404 を返す（再試行しても 404 のままで、ジョブの失敗として残るだけ）。
 2. Deepgram の Console で、この用途だけの API キーを作る（使用上限も付けておくと歯止めになる）。
 3. `scripts/editor-deploy/set-transcribe-key.sh` — 端末で実行すると、入力を画面に出さずに鍵を求める。パスワード管理の CLI から渡すときは `<鍵を出すコマンド> | scripts/editor-deploy/set-transcribe-key.sh`。
 4. `deploy.env` に `TRANSCRIBE_MODE=cloud-tasks`（任意で `TRANSCRIBE_TIMEOUT_SEC`）。
@@ -394,7 +394,7 @@ Cloud Scheduler niho-editor-transcribe-sweep ── 5 分おき POST /api/intern
 | --- | --- | --- |
 | Cloud Tasks キュー | `niho-editor-transcribe` | 最大 3 回・60〜300 秒の間隔で再試行・同時 3 本。1 つの task の上限は積むときにアプリが決める（時間切れ ＋ 2 分。上限は 30 分） |
 | サービスアカウント | `niho-editor-tasks`（deploy.env の `TASKS_SA`） | **手順（§11）と同じ 1 つ**。task と掃除の OIDC トークンの身元だけで、どの資源の権限も持たない |
-| Cloud Scheduler | `niho-editor-transcribe-sweep` | `*/5 * * * *`（Asia/Tokyo）・試行の期限 300 秒・再試行なし |
+| Cloud Scheduler | `niho-editor-transcribe-sweep` | `*/5 * * * *`（Asia/Tokyo）・試行の期限 300 秒・失敗した起動は 3 回まで再試行 |
 | 権限 | 実行 ID（`niho-editor-runner`） | キューへの `roles/cloudtasks.enqueuer` と、`niho-editor-tasks` への `roles/iam.serviceAccountUser` |
 
 守り方は手順の worker（§11）とまったく同じです。サービスは誰でも呼べる設定のまま（invoker の IAM は使わない）なので、worker の route が自分で Google の ID トークンを検証します（`apps/editor-web/src/server/google-oidc.ts`）: アルゴリズムは RS256 だけ、鍵は Google の JWKS（固定の URL）、`iss` は Google、`aud` は run.app の URL と完全一致、期限は時計のずれ 60 秒まで、`email` は `niho-editor-tasks` と完全一致かつ確認済み。通らない要求は本文を読まずに 401、`Origin` の付いた要求（ブラウザ）は 403、`TRANSCRIBE_MODE` が空なら 404。

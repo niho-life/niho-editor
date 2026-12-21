@@ -7,7 +7,7 @@ import axe from "axe-core";
 import type { AiDiffState, AttachedAi, AttachedAiDiff, AttachedAiSteps } from "@/lib/attached-page";
 import { AiSelection, aiSelectionOf } from "@/editor/ai-selection";
 import { buildPageExtensions } from "@/editor/page-extensions";
-import { AI_TEXT, AiPanel, aiFailText, conversationForPage, type AiPanelProps } from "./AiBox";
+import { AI_TEXT, AiPanel, addLiveEvent, aiFailText, aiItemText, conversationForPage, liveTurn, type AiPanelProps } from "./AiBox";
 
 const nativeMock = vi.hoisted(() => ({ shell: null as unknown }));
 vi.mock("niho-desktop-bridge/tauri-shell-transport", () => ({ detectShell: () => nativeMock.shell }));
@@ -2094,7 +2094,7 @@ describe("AiPanel: 実行先の CLI のログイン", () => {
     }
   });
 
-  it("殻の自己紹介を読めなくても CLI の一覧は出し、ターミナルの案内にする", async () => {
+  it("殻の自己紹介を読めないとき、Codex のターミナルログインを誤案内せずアプリ更新を案内する", async () => {
     const mock = shell({ engines: () => [needsLogin("cli:codex"), signedIn("cli:claude-code")], cliLogin: true });
     mock.capabilities.mockRejectedValue(new Error("old shell"));
     defaultServer();
@@ -2102,7 +2102,10 @@ describe("AiPanel: 実行先の CLI のログイン", () => {
     await until(() => enginePill()?.textContent?.includes("Claude Code") ?? false);
     await click(enginePill()!);
     expect(dialogButton("ブラウザでログイン")).toBeNull();
-    expect(engineDialog()!.querySelector("code")!.textContent).toBe("codex login");
+    expect(engineDialog()!.textContent).toContain("Codex のログイン先をアプリ専用");
+    expect(engineDialog()!.textContent).toContain("Mac アプリを更新してから");
+    expect(engineDialog()!.textContent).not.toContain("codex login");
+    expect(engineDialog()!.querySelector("code")).toBeNull();
   });
 
   it("Antigravity CLI は殻がログインを持っていても、ターミナルで agy を打つ案内にする", async () => {
@@ -2186,5 +2189,16 @@ describe("AiPanel: 実行先の CLI のログイン", () => {
     } finally {
       Reflect.deleteProperty(document, "visibilityState");
     }
+  });
+});
+
+describe("ほかのページを探して読む道具の作業の行（#356）", () => {
+  it("フォルダの一覧・ページの検索を言い、検索は件数だけを出す（検索語は持たない）", () => {
+    expect(aiItemText({ kind: "tool", tool: "list_folders", page: null, ok: true })).toBe("フォルダを見ました");
+    expect(aiItemText({ kind: "tool", tool: "search_pages", page: null, ok: true, results: 3 })).toBe("ページを探しました（3 件）");
+    expect(aiItemText({ kind: "tool", tool: "search_pages", page: null, ok: true })).toBe("ページを探しました");
+    expect(aiItemText({ kind: "tool", tool: "search_pages", page: null, ok: false })).toBe("ページを探しました（できませんでした）");
+    expect(addLiveEvent(liveTurn("x"), { type: "tool", tool: "list_folders", page: null, ok: null, phase: "start" }).work).toBe("フォルダを見ています…");
+    expect(addLiveEvent(liveTurn("x"), { type: "tool", tool: "search_pages", page: null, ok: null, phase: "start" }).work).toBe("ページを探しています…");
   });
 });

@@ -14,7 +14,7 @@
 #     allows), so a long run is not cut by the queue.
 #   - the runtime ($RUNNER_SA) may enqueue into that queue, and may put the tasks account on a task's OIDC token
 #   - Cloud Scheduler job $TRANSCRIBE_SWEEP_JOB: every 5 minutes, POST <service URL>/api/internal/transcription/sweep with
-#     the OIDC token of the tasks account (audience: the service URL), no retry
+#     the OIDC token of the tasks account (audience: the service URL), up to 3 retries
 #
 # Queues, service accounts and Scheduler jobs take no labels; their cost stays in the free tier (§12).
 # GCLOUD=<binary> replaces gcloud (transcribe-infra.test.sh checks the arguments with a fake one; it never reaches GCP).
@@ -53,7 +53,7 @@ transcribe_infra() {
     --schedule "*/5 * * * *" --time-zone Asia/Tokyo
     --uri "$worker_url/api/internal/transcription/sweep" --http-method post
     --oidc-service-account-email "$TASKS_SA_EMAIL" --oidc-token-audience "$worker_url"
-    --attempt-deadline 300s --max-retry-attempts 0
+    --attempt-deadline 300s "${SCHEDULER_RETRY_FLAGS[@]}"
     --description "NIHO editor transcription (#36): requeue lost tasks and fail stranded runs"
   )
   # update keeps the job's state (a paused job stays paused: docs/ops/editor-deploy.md §12)

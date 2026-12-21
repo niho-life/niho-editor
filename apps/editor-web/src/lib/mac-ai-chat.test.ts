@@ -89,6 +89,8 @@ describe("Mac CLI chat turn", () => {
   it.each([
     // 許可していない道具（MCP のリソースなど）で止めた・安全に動かせなかった
     ["NotConfigured", "blocked"],
+    // CLI の版が変わって知らない名前の道具が来た（agy 1.6 で道具の名前が変わったときのように）
+    ["CliVersionMismatch", "cli_version"],
     ["CliLoginRequired", "auth"],
     ["UsageLimitReached", "usage_limit"],
     ["ModelNotFound", "model"],
@@ -105,6 +107,12 @@ describe("Mac CLI chat turn", () => {
     expect(rejected).toBeInstanceOf(MacAiError);
     expect(rejected).toMatchObject({ code });
     expect(MAC_AI_ERROR_TEXT[(rejected as MacAiError).code]).not.toContain("/Users/x");
+  });
+
+  it("does not ask to update the CLI when the app does not know this CLI version yet", () => {
+    // 更新した CLI の出力の形が変わったのが原因なので、CLI の更新を勧めると逆になる
+    expect(MAC_AI_ERROR_TEXT.cli_version).not.toContain("CLI を更新");
+    expect(MAC_AI_ERROR_TEXT.cli_version).toContain("別の AI");
   });
 
   it("calls aiStop and never accepts a late Done after cancellation", async () => {
@@ -216,7 +224,7 @@ describe("Mac CLI のログイン", () => {
     ["cli:claude-code", true, "button"],
     ["cli:codex", true, "button"],
     ["cli:claude-code", false, "terminal"],
-    ["cli:codex", false, "terminal"],
+    ["cli:codex", false, "update"],
     // Antigravity CLI は画面から始められない（殻が持っていてもターミナル）
     ["cli:antigravity", true, "terminal"],
     ["cli:antigravity", false, "terminal"],
@@ -233,7 +241,8 @@ describe("Mac CLI のログイン", () => {
   });
 
   it("ターミナルのコマンドと案内は CLI ごとに決まっている", () => {
-    expect(MAC_LOGIN_COMMAND).toEqual({ "cli:claude-code": "claude auth login", "cli:codex": "codex login", "cli:antigravity": "agy" });
+    expect(MAC_LOGIN_COMMAND).toEqual({ "cli:claude-code": "claude auth login", "cli:antigravity": "agy" });
+    expect(MAC_LOGIN_COMMAND["cli:codex"]).toBeUndefined();
     expect(macLoginTerminalText("cli:antigravity")).toContain("Google のアカウント");
     expect(macLoginTerminalText("cli:codex")).not.toContain("Google");
     expect(macLoginWaitingText("cli:claude-code")).toContain("Claude にログイン");
@@ -253,10 +262,12 @@ describe("Mac CLI のログイン", () => {
     expect(macLoginFailureText("cli:claude-code", expected)).not.toContain("/Users/x");
   });
 
-  it("形の違う失敗は failed、時間切れはターミナルのコマンドを添える", () => {
+  it("形の違う失敗は failed、時間切れはアプリ専用の Codex ログイン先を守る", () => {
     expect(macLoginFailure(new Error("x"))).toBe("failed");
     expect(macLoginFailure(null)).toBe("failed");
-    expect(macLoginFailureText("cli:codex", "timeout")).toContain("「codex login」");
+    expect(macLoginFailureText("cli:codex", "timeout")).toContain("CLI の状態を読み直してください");
+    expect(macLoginFailureText("cli:codex", "timeout")).not.toContain("codex login");
+    expect(macLoginFailureText("cli:claude-code", "timeout")).toContain("「claude auth login」");
     expect(macLoginFailureText("cli:claude-code", "cancelled")).toBe("ログインをやめました。");
   });
 });
