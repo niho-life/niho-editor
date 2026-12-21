@@ -4,9 +4,9 @@
 #![cfg(unix)]
 
 use niho_local_ai::{
-  install_claude_with, provider_status_with, provider_usage_with, run_turn_with, start_auth_with, update_claude_with,
-  Capabilities, InstallerConfig, NoticeCode, Provider, ReasonCode, Runtime, StopReason, ToolPolicy, TurnEvent,
-  TurnHandle, TurnRequest, Usage,
+  cancel_auth, install_claude_with, provider_status_with, provider_usage_with, run_turn_with, start_auth_with,
+  update_claude_with, Capabilities, InstallerConfig, NoticeCode, Provider, ReasonCode, Runtime, StopReason, ToolPolicy,
+  TurnEvent, TurnHandle, TurnRequest, Usage,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -399,7 +399,7 @@ for a in "$@"; do
 done"#;
 
 /// `--version`・`--help`・`auth status`・`auth login`・`update` と、`-p`（工程）を受ける claude の偽物。
-/// ふるまいは `$OUT` の印のファイル（logged-in・login-fails・login-waits・update-fails）で変える。
+/// ふるまいは `$OUT` の印のファイル（logged-in・login-fails・login-waits・status-waits・update-fails）で変える。
 fn claude_cli_body(help_flags: &[&str], turn: &str) -> String {
   let help = help_flags
     .iter()
@@ -421,6 +421,7 @@ HELP
     ;;
   auth)
     if [ "$2" = status ]; then
+      if [ -f "$OUT/status-waits" ]; then touch "$OUT/status-started"; sleep 1; fi
       if [ -f "$OUT/logged-in" ]; then echo "Login method: Claude Max account"; exit 0; fi
       echo "Not logged in. Run claude auth login."
       exit 1
@@ -3142,6 +3143,57 @@ fn start_auth_passes_only_login_to_codex_and_refuses_agy() {
     error.message,
     "Antigravity CLI のログインは、ターミナルで agy を起動して行ってください（初回は Google のアカウントでログインします）。"
   );
+}
+
+#[test]
+fn cancel_while_checking_the_status_does_not_start_the_login() {
+  let _guard = global_lock();
+  let h = Harness::new("auth-cancel-status");
+  h.fake("claude", &claude_cli_body(&CLAUDE_HELP_FLAGS, ""));
+  // ログインの最中でなければ「やめる」は何もしない
+  assert!(!cancel_auth());
+  // 状態の確認（数秒かかる）の間に「やめる」: CLI のログインは起動しない
+  h.touch_out("status-waits");
+  let runtime = h.runtime();
+  let auth = std::thread::spawn(move || start_auth_with(&runtime, Provider::ClaudeCode));
+  wait_until(Duration::from_secs(10), "the status check to start", || {
+    h.out("status-started").exists()
+  });
+  assert!(cancel_auth());
+  let error = auth.join().unwrap().unwrap_err();
+  assert_eq!(error.code, "auth_cancelled");
+  assert!(
+    !h.out("auth-args.txt").exists(),
+    "the login was started after the cancel"
+  );
+  // 次のログインは、前の「やめる」に引きずられない
+  fs::remove_file(h.out("status-waits")).unwrap();
+  assert!(
+    start_auth_with(&h.runtime(), Provider::ClaudeCode)
+      .unwrap()
+      .authenticated
+  );
+  assert_eq!(h.read_out("auth-args.txt"), "auth\nlogin\n");
+  assert!(!cancel_auth());
+}
+
+#[test]
+fn cancel_while_the_browser_login_waits_stops_it() {
+  let _guard = global_lock();
+  let h = Harness::new("auth-cancel-wait");
+  h.fake("claude", &claude_cli_body(&CLAUDE_HELP_FLAGS, ""));
+  h.touch_out("login-waits");
+  let runtime = h.runtime();
+  let auth = std::thread::spawn(move || start_auth_with(&runtime, Provider::ClaudeCode));
+  wait_until(Duration::from_secs(10), "the login to start", || {
+    h.out("auth-started").exists()
+  });
+  assert!(cancel_auth());
+  let error = auth.join().unwrap().unwrap_err();
+  assert_eq!(error.code, "auth_cancelled");
+  // 止めたので、ログインは終わっていない
+  std::thread::sleep(Duration::from_millis(2500));
+  assert!(!h.out("logged-in").exists());
 }
 
 #[test]

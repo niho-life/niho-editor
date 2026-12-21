@@ -35,6 +35,10 @@ export const SHELL_COMMANDS = {
   aiEngines: "shell_ai_engines",
   aiTurn: "shell_ai_turn",
   aiStop: "shell_ai_stop",
+  /** Claude Code・Codex CLI の公式のログインを始める（CLI がブラウザを開く）。渡すのは engine 名だけ。 */
+  aiLogin: "shell_ai_login",
+  /** 待っているログインを止める。 */
+  aiLoginCancel: "shell_ai_login_cancel",
   geminiAudioBegin: "shell_gemini_audio_begin",
   geminiAudioChunk: "shell_gemini_audio_chunk",
   geminiAudioFinish: "shell_gemini_audio_finish",
@@ -76,6 +80,8 @@ export type ShellFeatures = {
   cliAi: boolean;
   /** Antigravity CLIで録音を固定設定の10分区切りで文字起こしできる新しいshell。旧版では undefined。 */
   geminiCliTranscription?: boolean;
+  /** Claude Code・Codex CLI のログインを画面から始められる（`aiLogin`・`aiLoginCancel`）。旧版の殻では undefined。 */
+  cliLogin?: boolean;
 };
 
 export type ShellCapabilities = {
@@ -221,6 +227,23 @@ export type ShellAiTurnRequest = {
   /** Web の検索を許すか（設定の「Web を検索する」。省くと許す）。false なら検索の道具を渡さず、`Notice` で知らせて続ける。 */
   webSearch?: boolean;
 };
+
+/**
+ * `aiLogin` の失敗の code（`ShellError.code`）。message は短い固定の文で、画面は code で文を選ぶ。
+ * - `shell_ai_engine_unsupported`: 知らない engine・CLI が見つからない
+ * - `shell_ai_login_unsupported`: 画面からは始められない（Antigravity CLI。ターミナルで `agy`）
+ * - `shell_ai_login_busy`: CLI の依頼・工程の実行中、またはほかのログイン・更新・導入の途中
+ * - `shell_ai_login_cancelled`: `aiLoginCancel` で止めた
+ * - `shell_ai_login_timeout`: 最長 10 分のうちにログインを確かめられなかった
+ * - `shell_ai_login_failed`: それ以外（CLI が失敗した・ログイン後も確かめられない）
+ */
+export type ShellAiLoginErrorCode =
+  | "shell_ai_engine_unsupported"
+  | "shell_ai_login_unsupported"
+  | "shell_ai_login_busy"
+  | "shell_ai_login_cancelled"
+  | "shell_ai_login_timeout"
+  | "shell_ai_login_failed";
 
 export type ShellAiStopReason = "EndTurn" | "MaxTokens" | "Stopped";
 

@@ -439,6 +439,10 @@ impl LlmRunner for ProviderRouter {
     self.local.start_auth(provider)
   }
 
+  fn cancel_auth(&self) -> bool {
+    self.local.cancel_auth()
+  }
+
   fn install_claude(&self) -> Result<ProviderStatus, MaintenanceError> {
     self.local.install_claude()
   }

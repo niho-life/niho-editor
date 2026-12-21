@@ -2792,6 +2792,8 @@ pub fn run() {
       shell_ai::shell_ai_engines,
       shell_ai::shell_ai_turn,
       shell_ai::shell_ai_stop,
+      shell_ai::shell_ai_login,
+      shell_ai::shell_ai_login_cancel,
       shell_gemini_transcription::shell_gemini_audio_begin,
       shell_gemini_transcription::shell_gemini_audio_chunk,
       shell_gemini_transcription::shell_gemini_audio_finish,

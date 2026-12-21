@@ -2,7 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 import type { ShellBridge } from "niho-desktop-bridge/shell-bridge";
 import type { ShellAiTurn } from "niho-desktop-bridge/shell-contract";
 import type { ShellAiEngine } from "niho-desktop-bridge/shell-contract";
-import { MAC_AI_ERROR_TEXT, MacAiError, macChatEvent, macEffortFor, macEffortRule, macEngineModels, macEngineReady, runMacAiTurn } from "./mac-ai-chat";
+import {
+  MAC_AI_ERROR_TEXT,
+  MAC_LOGIN_COMMAND,
+  MacAiError,
+  macChatEvent,
+  macEffortFor,
+  macEffortRule,
+  macEngineLogin,
+  macEngineModels,
+  macEngineReady,
+  macLoginFailure,
+  macLoginFailureText,
+  macLoginTerminalText,
+  macLoginWaitingText,
+  runMacAiTurn,
+} from "./mac-ai-chat";
 
 const PAGE = { pageId: "page-1", title: "合成ページ", markdown: "元の本文" };
 const DONE: ShellAiTurn = {
@@ -188,5 +203,60 @@ describe("Mac CLI の思考量", () => {
       if (effort) expect(request.effort).toBe("high");
       else expect(request).not.toHaveProperty("effort");
     }
+  });
+});
+
+describe("Mac CLI のログイン", () => {
+  const engine = (name: ShellAiEngine["engine"], state: Partial<ShellAiEngine> = {}): ShellAiEngine => ({
+    engine: name, installed: true, authenticated: false, reason: "auth_required", models: [], effort: true, resume: true, ...state,
+  });
+
+  it.each([
+    // [engine, 殻が画面からのログインを持つか, 出す欄]
+    ["cli:claude-code", true, "button"],
+    ["cli:codex", true, "button"],
+    ["cli:claude-code", false, "terminal"],
+    ["cli:codex", false, "terminal"],
+    // Antigravity CLI は画面から始められない（殻が持っていてもターミナル）
+    ["cli:antigravity", true, "terminal"],
+    ["cli:antigravity", false, "terminal"],
+  ] as const)("ログインが必要な %s（cliLogin: %s）には %s を出す", (name, canLogin, expected) => {
+    expect(macEngineLogin(engine(name), canLogin)).toBe(expected);
+  });
+
+  it("ログイン済み・未導入・ログインの確認に失敗した CLI には何も出さない", () => {
+    expect(macEngineLogin(engine("cli:claude-code", { authenticated: true, reason: null }), true)).toBeNull();
+    expect(macEngineLogin(engine("cli:claude-code", { installed: false, reason: "cli_not_found" }), true)).toBeNull();
+    expect(macEngineLogin(engine("cli:codex", { reason: "auth_probe_failed" }), true)).toBeNull();
+    expect(macEngineLogin(engine("cli:codex", { reason: "cli_flags_missing" }), false)).toBeNull();
+    expect(macEngineLogin(engine("constructor" as ShellAiEngine["engine"]), true)).toBeNull();
+  });
+
+  it("ターミナルのコマンドと案内は CLI ごとに決まっている", () => {
+    expect(MAC_LOGIN_COMMAND).toEqual({ "cli:claude-code": "claude auth login", "cli:codex": "codex login", "cli:antigravity": "agy" });
+    expect(macLoginTerminalText("cli:antigravity")).toContain("Google のアカウント");
+    expect(macLoginTerminalText("cli:codex")).not.toContain("Google");
+    expect(macLoginWaitingText("cli:claude-code")).toContain("Claude にログイン");
+    expect(macLoginWaitingText("cli:codex")).toContain("ChatGPT にログイン");
+  });
+
+  it.each([
+    ["shell_ai_login_cancelled", "cancelled"],
+    ["shell_ai_login_timeout", "timeout"],
+    ["shell_ai_login_busy", "busy"],
+    ["shell_ai_login_failed", "failed"],
+    ["shell_ai_login_unsupported", "failed"],
+    ["shell_ai_engine_unsupported", "failed"],
+    ["unknown", "failed"],
+  ] as const)("殻の失敗 %s を %s として読む（殻の message は使わない）", (code, expected) => {
+    expect(macLoginFailure({ code, message: "殻の文 /Users/x" })).toBe(expected);
+    expect(macLoginFailureText("cli:claude-code", expected)).not.toContain("/Users/x");
+  });
+
+  it("形の違う失敗は failed、時間切れはターミナルのコマンドを添える", () => {
+    expect(macLoginFailure(new Error("x"))).toBe("failed");
+    expect(macLoginFailure(null)).toBe("failed");
+    expect(macLoginFailureText("cli:codex", "timeout")).toContain("「codex login」");
+    expect(macLoginFailureText("cli:claude-code", "cancelled")).toBe("ログインをやめました。");
   });
 });

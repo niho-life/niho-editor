@@ -31,7 +31,25 @@ import {
   type AiChatSummary,
   type AiErrorCode,
 } from "@/lib/ai-client";
-import { MAC_AI_ERROR_TEXT, MAC_ENGINE_LABELS, MacAiError, macEffortFor, macEffortRule, macEngineModels, macEngineReady, macEngineStatus, runMacAiTurn } from "@/lib/mac-ai-chat";
+import {
+  MAC_AI_ERROR_TEXT,
+  MAC_ENGINE_LABELS,
+  MAC_LOGIN_COMMAND,
+  MAC_LOGIN_TEXT,
+  MacAiError,
+  macEffortFor,
+  macEffortRule,
+  macEngineLogin,
+  macEngineModels,
+  macEngineReady,
+  macEngineStatus,
+  macLoginFailure,
+  macLoginFailureText,
+  macLoginSuccessText,
+  macLoginTerminalText,
+  macLoginWaitingText,
+  runMacAiTurn,
+} from "@/lib/mac-ai-chat";
 import { readMacAiChoice, writeMacAiChoice, type MacAiChoice, type MacAiRoute } from "@/lib/mac-ai-choice";
 
 export const AI_TEXT = {
@@ -202,7 +220,15 @@ type Busy = "working" | "saving" | "undoing" | "compact" | "step" | null;
 type PickedRange = { range: { from: number; to: number }; doc: PmNode };
 /** AI へ渡す選択範囲（サーバー経路の `selection` と、CLI へ渡す選んだ文字の全部）。 */
 type SentSelection = { selection: ChatSelection; fullText: string };
-type MacState = { mode: "loading" | "error" } | { mode: "ready"; shell: ShellBridge; engines: ShellAiEngine[] };
+/** `canLogin`: 殻が画面からの CLI のログインを持つ（`features.cliLogin`）。旧版の殻・読めないときは false（ターミナルの案内）。 */
+type MacState = { mode: "loading" | "error" } | { mode: "ready"; shell: ShellBridge; engines: ShellAiEngine[]; canLogin: boolean };
+/** 実行先の行のログイン（同時に 1 つ）。待っている間と、終わったあとの結果の文。 */
+type MacLogin = { engine: ShellAiEngineName; phase: "waiting" } | { engine: ShellAiEngineName; phase: "done"; text: string };
+/** 画面に戻ったときの静かな読み直しの間隔（CLI を何本も起動して数秒かかるため）。 */
+const MAC_QUIET_REFRESH_MS = 15_000;
+/** 「やめる」を押したときにまだログインが始まっていなかった（状態の確認中）ら、少し待って止め直す。 */
+const MAC_LOGIN_CANCEL_RETRY_MS = 1_000;
+const MAC_LOGIN_CANCEL_RETRIES = 5;
 type MacRoute = MacAiRoute;
 type MacPrefs = Pick<MacAiChoice, "models" | "efforts">;
 type SkillId = "factcheck" | "polish" | "expand" | "compact";
@@ -367,6 +393,13 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
   const [retry, setRetry] = useState(0);
   const [macState, setMacState] = useState<MacState>({ mode: "loading" });
   const [macRoute, setMacRoute] = useState<MacRoute>("");
+  // 実行先の行のログイン（待っている・結果）と、ターミナルのコマンドをコピーしたか
+  const [macLogin, setMacLogin] = useState<MacLogin | null>(null);
+  const [macCopied, setMacCopied] = useState<{ engine: ShellAiEngineName; ok: boolean } | null>(null);
+  const macLoginRef = useRef<{ id: number; waiting: boolean }>({ id: 0, waiting: false });
+  // CLI の状態の読み直しの順番（後から始めた読み直し・ログインの結果を、前の読み直しの古い結果で上書きしない）と、前に読み始めた時刻
+  const macReadSeqRef = useRef(0);
+  const macReadAtRef = useRef(0);
   // CLI ごとのモデルと思考量（この Mac に覚える。mac-ai-choice.ts）
   const [macPrefs, setMacPrefs] = useState<MacPrefs>({ models: {}, efforts: {} });
   const macPrefsLoadedRef = useRef(false);
@@ -429,33 +462,76 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
     const { detectShell } = await import("niho-desktop-bridge/tauri-shell-transport");
     const shell = detectShell();
     if (!shell) throw new Error("shell unavailable");
-    return { shell, engines: await shell.aiEngines() };
+    // 画面からログインを始められる殻か（旧版の殻・読めないときは false。CLI の一覧はそのまま出す）
+    const [engines, canLogin] = await Promise.all([
+      shell.aiEngines(),
+      Promise.resolve()
+        .then(() => shell.capabilities())
+        .then((capabilities) => capabilities?.features?.cliLogin === true, () => false),
+    ]);
+    return { shell, engines, canLogin };
   }, []);
 
-  const refreshMacEngines = useCallback(async () => {
-    setMacState({ mode: "loading" });
+  /**
+   * CLI の状態を読み直す。`quiet` は画面に戻ったとき・CLI がログインを求めたときの読み直しで、読んでいる間も今の表示を残し
+   * （ピルと小窓をちらつかせない）、失敗しても今の表示のまま。
+   */
+  const refreshMacEngines = useCallback(async (options: { quiet?: boolean } = {}) => {
+    const seq = ++macReadSeqRef.current;
+    macReadAtRef.current = Date.now();
+    if (!options.quiet) setMacState({ mode: "loading" });
     try {
-      const { shell, engines } = await readMacEngines();
+      const { shell, engines, canLogin } = await readMacEngines();
+      // 後から読み直した・ログインの結果が入った・外れたら捨てる
+      if (seq !== macReadSeqRef.current) return;
       // 前に選んだ実行先・モデル・思考量（初めて読むときだけ。そのあとは画面の選択が正）
       const stored = readMacAiChoice();
       if (!macPrefsLoadedRef.current) {
         macPrefsLoadedRef.current = true;
         setMacPrefs({ models: stored.models, efforts: stored.efforts });
       }
-      setMacState({ mode: "ready", shell, engines });
+      setMacState({ mode: "ready", shell, engines, canLogin });
       setMacRoute((current) => {
         const wanted = current || stored.route;
         if (wanted === "server") return "server";
         return (engines.find((engine) => engine.engine === wanted && macEngineReady(engine)) ?? engines.find(macEngineReady))?.engine ?? "";
       });
     } catch {
+      if (seq !== macReadSeqRef.current || options.quiet) return;
       setMacState({ mode: "error" });
     }
   }, [readMacEngines]);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && isShellWindow(window)) void Promise.resolve().then(refreshMacEngines);
+    if (typeof window !== "undefined" && isShellWindow(window)) void Promise.resolve().then(() => refreshMacEngines());
   }, [refreshMacEngines]);
+
+  /**
+   * 画面に戻ったら（ブラウザやターミナルでログインして戻ってきた）、静かに読み直す。殻の中で、ログインを待っておらず、
+   * 依頼の実行中でもなく、「ログインが必要」の CLI があるときだけ。前に読み始めてから 15 秒以内は読み直さない。
+   */
+  const macQuietRefreshRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    macQuietRefreshRef.current = () => {
+      if (macLoginRef.current.waiting || busyRef.current !== null || macState.mode !== "ready") return;
+      if (!macState.engines.some((engine) => macEngineLogin(engine, macState.canLogin) !== null)) return;
+      if (Date.now() - macReadAtRef.current < MAC_QUIET_REFRESH_MS) return;
+      void refreshMacEngines({ quiet: true });
+    };
+  });
+  useEffect(() => {
+    if (typeof window === "undefined" || !isShellWindow(window)) return;
+    const onFocus = () => macQuietRefreshRef.current();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") macQuietRefreshRef.current();
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
 
   useEffect(() => {
     const editor = context?.editor;
@@ -501,6 +577,8 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
   useEffect(
     () => () => {
       generationRef.current += 1;
+      // 読んでいる途中の CLI の状態も捨てる（ログイン待ちの CLI は止めない。終われば次に開いたときの状態に出る）
+      macReadSeqRef.current += 1;
       controllerRef.current?.abort();
       sessionControllerRef.current?.abort();
     },
@@ -615,6 +693,73 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
     setResumeSession(null);
     writeMacAiChoice({ route, ...macPrefs });
   };
+  // ログインの結果は、押したときではなく終わったときの選択（モデル・思考量）に乗せて覚える
+  const chooseMacRouteRef = useRef(chooseMacRoute);
+  useEffect(() => {
+    chooseMacRouteRef.current = chooseMacRoute;
+  });
+
+  /**
+   * 「ブラウザでログイン」。殻が CLI の公式のログインを始め（CLI がブラウザを開く）、終わったら確かめ直したその CLI の状態が返る。
+   * 返った状態で行を置き換え、使えるならその実行先を選ぶ。失敗は code で文を選んで行に出す（殻の文は出さない）。
+   */
+  const startMacLogin = async (engine: ShellAiEngineName) => {
+    if (macState.mode !== "ready" || macLoginRef.current.waiting || busyRef.current !== null) return;
+    const { shell } = macState;
+    const generation = generationRef.current;
+    const id = macLoginRef.current.id + 1;
+    macLoginRef.current = { id, waiting: true };
+    setMacLogin({ engine, phase: "waiting" });
+    setMacCopied(null);
+    try {
+      const next = await shell.aiLogin(engine);
+      if (generation !== generationRef.current) return;
+      if (next && typeof next === "object" && next.engine === engine) {
+        // 読み直しの途中なら、その古い結果で上書きしない
+        macReadSeqRef.current += 1;
+        setMacState((current) => current.mode === "ready" ? { ...current, engines: current.engines.map((item) => item.engine === engine ? next : item) } : current);
+        if (macEngineReady(next)) chooseMacRouteRef.current(engine);
+      } else {
+        void refreshMacEngines({ quiet: true });
+      }
+      setMacLogin({ engine, phase: "done", text: macLoginSuccessText(engine) });
+    } catch (error) {
+      if (generation !== generationRef.current) return;
+      setMacLogin({ engine, phase: "done", text: macLoginFailureText(engine, macLoginFailure(error)) });
+    } finally {
+      if (macLoginRef.current.id === id) macLoginRef.current = { id, waiting: false };
+    }
+  };
+
+  /** 「やめる」。待っているログインを止める（`aiLogin` が「やめました」で終わる）。まだ始まっていなければ少し待って止め直す。 */
+  const cancelMacLogin = () => {
+    if (macState.mode !== "ready" || !macLoginRef.current.waiting) return;
+    const { shell } = macState;
+    const { id } = macLoginRef.current;
+    const attempt = (left: number) => {
+      void shell.aiLoginCancel().catch(() => false).then((stopped) => {
+        if (stopped || left <= 0) return;
+        window.setTimeout(() => {
+          if (macLoginRef.current.id === id && macLoginRef.current.waiting) attempt(left - 1);
+        }, MAC_LOGIN_CANCEL_RETRY_MS);
+      });
+    };
+    attempt(MAC_LOGIN_CANCEL_RETRIES);
+  };
+
+  /** ターミナルで打つコマンドをコピーする。コピーできなくてもコマンドは見えているので、選んでコピーしてもらう。 */
+  const copyMacLoginCommand = async (engine: ShellAiEngineName) => {
+    const generation = generationRef.current;
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(MAC_LOGIN_COMMAND[engine]);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+    if (generation === generationRef.current) setMacCopied({ engine, ok });
+  };
+
   const chooseMacModel = (engine: ShellAiEngineName, model: string) => {
     const next: MacPrefs = { ...macPrefs, models: { ...macPrefs.models, [engine]: model } };
     setMacPrefs(next);
@@ -810,6 +955,8 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
   /** 依頼の失敗。`turnPage` は頼んだページ（版の競合で届いた今の本文は、そのページを開いているときだけ載せ替える）。 */
   const fail = async (error: unknown, generation: number, turnPage: string | null) => {
     if (generation !== generationRef.current) return;
+    // CLI がログインを求めた: 静かに読み直して、実行先の行に「ログインが必要」とログインの欄を出す（小窓は開かない）
+    if (error instanceof MacAiError && error.code === "auth" && !macLoginRef.current.waiting) void refreshMacEngines({ quiet: true });
     if (error instanceof AiConflictError) {
       setStatus("ページが更新されました。もう一度お試しください");
       await replaceIfOpen(error.page, { saved: false }, turnPage);
@@ -834,6 +981,8 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
       return { answer, nextResume };
     }
     if (!context || macState.mode !== "ready" || !macRoute) throw new MacAiError("unavailable");
+    // ログインを待っている間は、CLI がほかの依頼を受けない（crate の排他）。CLI を起動せずに知らせる
+    if (macLoginRef.current.waiting) throw new MacAiError("login_waiting");
     const engine = macState.engines.find((item) => item.engine === macRoute);
     if (!engine?.installed) throw new MacAiError("unavailable");
     if (!engine.authenticated) throw new MacAiError("auth");
@@ -1519,6 +1668,11 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
                 aria-label={`AI の実行先・モデル・思考量（今は ${macPillText}）`}
                 disabled={busy !== null}
                 onClick={() => {
+                  // 開き直したら、前のログインの結果とコピーの印は消す（待っているログインはそのまま出す）
+                  if (!engineOpen) {
+                    setMacLogin((current) => (current?.phase === "waiting" ? current : null));
+                    setMacCopied(null);
+                  }
                   setEngineOpen((open) => !open);
                   setMenuOpen(false);
                   setHistoryOpen(false);
@@ -1530,18 +1684,48 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
             )}
             {native && engineOpen && (
               <div ref={enginePopoverRef} className="es-ai-popover es-ai-engine" role="dialog" aria-label="AI の実行先・モデル・思考量">
-                <fieldset className="es-ai-engine-group" disabled={busy !== null}>
+                {/* 依頼の実行中は選べない（fieldset ごとは止めない。ログイン待ちの「やめる」はいつでも押せる） */}
+                <fieldset className="es-ai-engine-group">
                   <legend>実行先</legend>
                   {macState.mode === "loading" && <p className="es-ai-engine-note">この Mac の CLI を確認しています…</p>}
                   {macState.mode === "error" && <p className="es-ai-engine-note">この Mac の CLI を確認できませんでした。</p>}
-                  {macState.mode === "ready" && macState.engines.map((engine) => (
-                    <label key={engine.engine} className="es-ai-engine-option">
-                      <input type="radio" name={`${engineFormId}-route`} value={engine.engine} checked={macRoute === engine.engine} disabled={!macEngineReady(engine)} onChange={() => chooseMacRoute(engine.engine)} />
-                      <span>{MAC_ENGINE_LABELS[engine.engine]}<small>{macEngineStatus(engine)}</small></span>
-                    </label>
-                  ))}
+                  {macState.mode === "ready" && macState.engines.map((engine) => {
+                    const login = macEngineLogin(engine, macState.canLogin);
+                    const waiting = macLogin?.phase === "waiting" && macLogin.engine === engine.engine;
+                    const result = macLogin?.phase === "done" && macLogin.engine === engine.engine ? macLogin.text : null;
+                    const copied = macCopied?.engine === engine.engine ? macCopied : null;
+                    return (
+                      <div key={engine.engine} className="es-ai-engine-row">
+                        <label className="es-ai-engine-option">
+                          <input type="radio" name={`${engineFormId}-route`} value={engine.engine} checked={macRoute === engine.engine} disabled={busy !== null || !macEngineReady(engine)} onChange={() => chooseMacRoute(engine.engine)} />
+                          <span>{MAC_ENGINE_LABELS[engine.engine]}<small>{macEngineStatus(engine)}</small></span>
+                        </label>
+                        {waiting ? (
+                          <div className="es-ai-login">
+                            <p role="status">{macLoginWaitingText(engine.engine)}</p>
+                            <button type="button" className="es-ai-link" onClick={cancelMacLogin}>{MAC_LOGIN_TEXT.cancel}</button>
+                          </div>
+                        ) : login === "button" ? (
+                          <div className="es-ai-login">
+                            <button type="button" className="es-ai-link" disabled={busy !== null || macLogin?.phase === "waiting"} onClick={() => void startMacLogin(engine.engine)}>{MAC_LOGIN_TEXT.button}</button>
+                          </div>
+                        ) : login === "terminal" ? (
+                          <div className="es-ai-login">
+                            <p>{macLoginTerminalText(engine.engine)}</p>
+                            <code className="es-ai-login-command">{MAC_LOGIN_COMMAND[engine.engine]}</code>
+                            <div className="es-ai-login-actions">
+                              <button type="button" className="es-ai-link" onClick={() => void copyMacLoginCommand(engine.engine)}>{copied?.ok ? MAC_LOGIN_TEXT.copied : MAC_LOGIN_TEXT.copy}</button>
+                            </div>
+                            {copied && !copied.ok && <p role="status">{MAC_LOGIN_TEXT.copyFailed}</p>}
+                            <p className="es-ai-login-note">{MAC_LOGIN_TEXT.returnHint}</p>
+                          </div>
+                        ) : null}
+                        {result && <p role="status" className="es-ai-login-result">{result}</p>}
+                      </div>
+                    );
+                  })}
                   <label className="es-ai-engine-option">
-                    <input type="radio" name={`${engineFormId}-route`} value="server" checked={macRoute === "server"} onChange={() => chooseMacRoute("server")} />
+                    <input type="radio" name={`${engineFormId}-route`} value="server" checked={macRoute === "server"} disabled={busy !== null} onChange={() => chooseMacRoute("server")} />
                     <span>サーバー AI<small>API 課金。月の上限に数えます</small></span>
                   </label>
                 </fieldset>
@@ -1581,7 +1765,7 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
                     </fieldset>
                   </>
                 )}
-                <button type="button" className="es-ai-link" onClick={() => void refreshMacEngines()}>CLI の状態を読み直す</button>
+                <button type="button" className="es-ai-link" disabled={macLogin?.phase === "waiting"} onClick={() => void refreshMacEngines()}>CLI の状態を読み直す</button>
               </div>
             )}
             {floating && (

@@ -31,7 +31,7 @@ mod types;
 mod usage;
 
 pub use maintenance::{
-  install_claude, install_claude_with, start_auth, start_auth_with, update_claude, update_claude_with,
+  cancel_auth, install_claude, install_claude_with, start_auth, start_auth_with, update_claude, update_claude_with,
 };
 pub use merge::merge_continuation;
 pub use process::has_running_turns;

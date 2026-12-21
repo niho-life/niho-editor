@@ -287,6 +287,11 @@ pub trait LlmRunner: Send + Sync {
   fn provider_status(&self, provider: Provider) -> ProviderStatus;
   /// 公式のログインを始め（ブラウザで本人がログインする）、終わったら状態を確かめ直して返す。
   fn start_auth(&self, provider: Provider) -> Result<ProviderStatus, MaintenanceError>;
+  /// ログインをやめる（状態の確認中なら CLI を起動せず、ブラウザ待ちなら CLI を止め、どちらも `auth_cancelled` で戻る）。
+  /// ログインの最中でなければ false。
+  fn cancel_auth(&self) -> bool {
+    false
+  }
   /// Claude Code を公式のインストーラで入れる（入っていれば何もしない）。
   fn install_claude(&self) -> Result<ProviderStatus, MaintenanceError>;
   /// Claude Code を最新にして、必要なフラグがそろっているかを確かめ直す。

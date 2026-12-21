@@ -429,6 +429,10 @@ impl LlmRunner for LocalAiRunner {
       .map_err(|error| self.maintenance_error("auth", error))
   }
 
+  fn cancel_auth(&self) -> bool {
+    local::cancel_auth()
+  }
+
   fn provider_usage(&self, provider: Provider) -> Result<ProviderUsage, MaintenanceError> {
     let provider = local_provider(provider).ok_or_else(not_a_cli)?;
     local::provider_usage_with(&self.runtime, provider)
