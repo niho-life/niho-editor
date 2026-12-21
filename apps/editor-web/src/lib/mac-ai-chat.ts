@@ -29,6 +29,7 @@ export const MAC_AI_ERROR_TEXT = {
   session: "CLI で前の会話の続きを見つけられませんでした。ページには反映していません。新しい会話で頼んでください。",
   failed: "CLI の依頼を終えられませんでした。ページには反映していません。",
   context: "文書ガイドなど、AI に渡す資料を読めませんでした。ページには反映していません。もう一度お試しください。",
+  references_too_large: "別ページの参照量が CLI の上限を超えています。対象のページを絞るか、サーバー AI に切り替えてください。",
   login_waiting: "CLI のログインを待っています。ログインが終わってから、もう一度お試しください。ページには反映していません。",
 } as const;
 
@@ -74,6 +75,18 @@ export function macEngineStatus(engine: ShellAiEngine): string {
 
 export function macEngineReady(engine: ShellAiEngine): boolean {
   return engine.installed && engine.authenticated && macEngineModels(engine).length > 0;
+}
+
+/** 別ページを読む依頼のときだけ、画面が本人のページを読み取り専用の一時参照へ集める。 */
+export function wantsMacPageReferences(instruction: string): boolean {
+  const text = instruction.toLowerCase();
+  const target = /(?:ページ|文書|資料|ドキュメント|page|document|folder)/iu.test(text);
+  if (!target) return false;
+  const scoped = /(?:ほか|他|別|違う|全ページ|全て|すべて|全部|これまで|今まで|過去|以前|前の|フォルダ|フォルダー|other|another|previous|past|all|folder)/iu.test(text);
+  const readIntent = /(?:読|見|参照|参考|確認|目を通|要約|まとめ|read|look|review|summar)/iu.test(text);
+  const searchIntent = /(?:探|検索|一覧|比べ|比較|調べ|search|find|list|compare)/iu.test(text);
+  const currentOnly = /(?:この|今の|開いている|this|current).{0,8}(?:ページ|page)/iu.test(text);
+  return (scoped && (readIntent || searchIntent)) || (searchIntent && !currentOnly);
 }
 
 /**
