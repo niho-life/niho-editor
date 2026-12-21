@@ -366,10 +366,13 @@ pub enum ReasonCode {
   TransientFailure,
   ModelNotFound,
   TimedOut,
+  /// この版の CLI の出力に、この crate が対応していない（agy の版が変わり、道具の名前が知らないものになった等）。
+  /// CLI を更新しても直らない
+  CliVersionMismatch,
 }
 
 impl ReasonCode {
-  pub const ALL: [ReasonCode; 8] = [
+  pub const ALL: [ReasonCode; 9] = [
     ReasonCode::CliLoginRequired,
     ReasonCode::UsageLimitReached,
     ReasonCode::NotConfigured,
@@ -378,6 +381,7 @@ impl ReasonCode {
     ReasonCode::TransientFailure,
     ReasonCode::ModelNotFound,
     ReasonCode::TimedOut,
+    ReasonCode::CliVersionMismatch,
   ];
 
   pub fn as_str(&self) -> &'static str {
@@ -390,6 +394,7 @@ impl ReasonCode {
       ReasonCode::TransientFailure => "RUNTIME_TRANSIENT_FAILURE",
       ReasonCode::ModelNotFound => "RUNTIME_MODEL_NOT_FOUND",
       ReasonCode::TimedOut => "RUNTIME_TIMED_OUT",
+      ReasonCode::CliVersionMismatch => "RUNTIME_CLI_VERSION_MISMATCH",
     }
   }
 
@@ -560,6 +565,7 @@ mod tests {
       (ReasonCode::TransientFailure, "RUNTIME_TRANSIENT_FAILURE"),
       (ReasonCode::ModelNotFound, "RUNTIME_MODEL_NOT_FOUND"),
       (ReasonCode::TimedOut, "RUNTIME_TIMED_OUT"),
+      (ReasonCode::CliVersionMismatch, "RUNTIME_CLI_VERSION_MISMATCH"),
     ];
     for (code, text) in expected {
       assert_eq!(code.as_str(), text);

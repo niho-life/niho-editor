@@ -22,6 +22,10 @@
 //!   `dir/.agents/agents/` に置いて `--mode accept-edits` で動かす（`.agents` は終わったら消す）。道具の step の引数のパスが
 //!   `dir` の外（`..`・リンクで外へ出るものも）・書き先が `writable` の下の `.md` でない・ほかの道具は止める。道具の step は
 //!   `ToolUse`・`ToolResult`（ファイル名と成否）で流し、`Done.text` は最後の道具より後の文にする。
+//! - agy 1.6 から、出力の step の道具の名前が read_file・write_file・edit_file（対象は `Path`）になった。agent.md には前の
+//!   名前を書いたまま、出力はどちらの名前も受ける（[`EDITOR_TOOLS`]・[`READ_TOOLS`]）。修正の会話で、許した道具でも init の
+//!   道具の一覧にも無い名前の道具が来たら、次の版でまた名前が変わったとみて `CliVersionMismatch` で止める（ほかの道具は
+//!   今までどおり `NotConfigured`）。
 //! - 修正の会話で `web_search` が true なら、エージェントの `tools` に Web の道具（[`WEB_TOOLS`]。search_web・
 //!   read_url_content）も足す（#283。run_command などコマンド実行は足さない）。init の道具の一覧（版の全体が出る）に
 //!   search_web が無ければ `Notice { WebSearchUnsupported }` を出して検索なしで続け、search_web が 1 依頼で 5 回を超えたら止める。
@@ -77,15 +81,22 @@ const WORKSPACE_DIR: &str = "ws";
 const AGENTS_DIR: &str = ".agents";
 /// 内部の作業管理（データに触れない）。エージェントのツールを空にしても残るので、これだけは許す。
 const ALLOWED_TOOL: &str = "manage_task";
-/// 読むエージェントにだけ許す道具（作業フォルダの中のファイルを読む）。
-const READ_TOOL: &str = "view_file";
-/// 修正の会話で許す道具と、画面に出す名前（claude のツール名に揃える）。
-const EDITOR_TOOLS: [(&str, &str); 5] = [
-  ("view_file", "Read"),
-  ("list_dir", "Glob"),
-  ("write_to_file", "Write"),
-  ("replace_file_content", "Edit"),
-  ("multi_replace_file_content", "Edit"),
+/// 読むエージェントにだけ許す道具（作業フォルダの中のファイルを読む）。agy 1.6 からは出力の名前が `read_file`（引数は `Path`）
+/// になった。agent.md の tools には前の名前（`view_file`）を書く（1.6.1 でもそのまま効く。前の版は新しい名前を知らない）。
+const READ_TOOLS: [&str; 2] = ["view_file", "read_file"];
+/// 修正の会話で許す道具と、画面に出す名前（claude のツール名に揃える）と、対象のファイルの引数の鍵（list_dir は無し）。
+/// agy 1.6 から、出力の step の名前が view_file → read_file・write_to_file → write_file・replace_file_content と
+/// multi_replace_file_content → edit_file になり、対象のファイルの鍵が `Path` になった（2026-12-21 に agy 1.6.1 の実機で確かめた）。
+/// 前の版のためにどちらの名前も受ける。agent.md の tools は前の名前のまま（[`EDITOR_FRONTMATTER`]）。
+const EDITOR_TOOLS: [(&str, &str, Option<&str>); 8] = [
+  ("view_file", "Read", Some("AbsolutePath")),
+  ("read_file", "Read", Some("Path")),
+  ("list_dir", "Glob", None),
+  ("write_to_file", "Write", Some("TargetFile")),
+  ("write_file", "Write", Some("Path")),
+  ("replace_file_content", "Edit", Some("TargetFile")),
+  ("multi_replace_file_content", "Edit", Some("TargetFile")),
+  ("edit_file", "Edit", Some("Path")),
 ];
 /// 修正の会話で `web_search` のときだけ足す Web の道具と、画面に出す名前（claude のツール名に揃える）。名前は agy 1.5.1 の
 /// 実行ファイルの中の道具名と、既存の init の一覧（agy 1.3.5 の実機）で確かめた（2026-11-06。本物の呼び出しの引数の形は
@@ -93,13 +104,20 @@ const EDITOR_TOOLS: [(&str, &str); 5] = [
 pub(crate) const WEB_TOOLS: [(&str, &str); 2] = [("search_web", "WebSearch"), ("read_url_content", "WebFetch")];
 /// 回数を数える検索の道具（ページを読む方は数えない）。
 const WEB_SEARCH_TOOL: &str = WEB_TOOLS[0].0;
-/// 書く道具（書き先は `TargetFile`）。
-const EDITOR_WRITE_TOOLS: [&str; 3] = ["write_to_file", "replace_file_content", "multi_replace_file_content"];
+/// 書く道具（書き先は [`EDITOR_TOOLS`] の鍵。前の名前は `TargetFile`、agy 1.6 からは `Path`）。
+const EDITOR_WRITE_TOOLS: [&str; 5] = [
+  "write_to_file",
+  "write_file",
+  "replace_file_content",
+  "multi_replace_file_content",
+  "edit_file",
+];
 /// 道具の引数のうち、パスとして見る鍵（値は作業フォルダの中の絶対パスでなければ止める）。ほかの鍵も、中身・説明でなければ
 /// `/`・`~`・`file:` で始まる値をパスとして見る。
-const PATH_KEYS: [&str; 5] = [
+const PATH_KEYS: [&str; 6] = [
   "TargetFile",
   "AbsolutePath",
+  "Path",
   "DirectoryPath",
   "SearchPath",
   "SearchDirectory",
@@ -124,6 +142,9 @@ const OUTSIDE_PATH_MESSAGE: &str =
 const OUTSIDE_WRITE_MESSAGE: &str =
   "Antigravity CLI が許可した文書（Markdown）の外に書こうとしたため止めました。もう一度試してください。";
 const EDITOR_DENIED_MESSAGE: &str = "Antigravity CLI が文書の読み書きを断られて止まりました。Antigravity CLI を最新に更新してから、もう一度試してください。";
+/// この版の agy の道具の一覧（init.tools）にも、許した道具にも無い名前の道具。agy の版が変わって出力の名前が変わった
+/// ときに起きる（1.6 の read_file など）。CLI を更新しても直らないので、更新は勧めない。
+const UNFAMILIAR_TOOL_MESSAGE: &str = "Antigravity CLI の版が変わり、NIHO editor がまだ知らない道具を使おうとしたため止めました。別の AI を選ぶか、NIHO editor の更新を待ってから、もう一度試してください。";
 
 /// `agy` の引数。順はこの通り。思考量はそのまま渡す（モデルごとに受ける値が違い、合わなければ agy が起動時に断るので
 /// ModelNotFound で返す。crate では直さない）。
@@ -283,12 +304,20 @@ struct EditorStep {
   target_verified: bool,
 }
 
-/// 許した 5 つの道具か・引数のパスが作業フォルダの中か・書き先が `writable` の下の `.md` か。外れたら（ログの種類, 文）。
+/// 許した道具（[`EDITOR_TOOLS`]）か・引数のパスが作業フォルダの中か・書き先が `writable` の下の `.md` か。外れたら（ログの種類, 文）。
 /// Web を許したときは Web の道具（[`WEB_TOOLS`]）も通す（書く道具ではない。引数の `/`・`~`・`file:` で始まる値は同じく
 /// 作業フォルダの中でなければ止める）。
 fn check_editor_step(folder: &FolderAccess, name: &str, step: &Value) -> Result<EditorStep, (String, &'static str)> {
-  let web_tool = WEB_TOOLS.iter().find(|(tool, _)| folder.web && *tool == name);
-  let Some(&(_, label)) = EDITOR_TOOLS.iter().find(|(tool, _)| *tool == name).or(web_tool) else {
+  let web_tool = WEB_TOOLS
+    .iter()
+    .find(|(tool, _)| folder.web && *tool == name)
+    .map(|&(_, label)| (label, None));
+  let Some((label, target_key)) = EDITOR_TOOLS
+    .iter()
+    .find(|(tool, ..)| *tool == name)
+    .map(|&(_, label, key)| (label, key))
+    .or(web_tool)
+  else {
     return Err((tool_kind(name), EDITOR_TOOL_MESSAGE));
   };
   let write = EDITOR_WRITE_TOOLS.contains(&name);
@@ -328,21 +357,13 @@ fn check_editor_step(folder: &FolderAccess, name: &str, step: &Value) -> Result<
       .flatten();
     return Ok(checked);
   }
-  let summary_key = match name {
-    "view_file" => Some("AbsolutePath"),
-    "list_dir" => None,
-    _ => Some("TargetFile"),
-  };
-  checked.summary = summary_key
+  let target = target_key
     .and_then(|key| parameters.get(key))
     .and_then(Value::as_str)
-    .map(file_name_only);
+    .filter(|target| !target.is_empty());
+  checked.summary = target.map(file_name_only);
   if write {
-    if let Some(target) = parameters
-      .get("TargetFile")
-      .and_then(Value::as_str)
-      .filter(|target| !target.is_empty())
-    {
+    if let Some(target) = target {
       if !permits_markdown_write(folder, target) {
         return Err(("write_outside".to_string(), OUTSIDE_WRITE_MESSAGE));
       }
@@ -443,6 +464,8 @@ pub(crate) struct AgyConverter {
   unnumbered_steps: u64,
   /// search_web の回数（修正の会話で Web を許したとき）
   searches: WebSearchCount,
+  /// この版の agy の道具の一覧（init.tools。空でないとき）。修正の会話で、知らない名前の道具を見分けるのに使う
+  cli_tools: Option<HashSet<String>>,
 }
 
 impl AgyConverter {
@@ -462,6 +485,7 @@ impl AgyConverter {
       unverified_writes: HashSet::new(),
       unnumbered_steps: 0,
       searches: WebSearchCount::default(),
+      cli_tools: None,
     }
   }
 
@@ -493,7 +517,7 @@ impl AgyConverter {
     matches!(self.role, Role::Editor(_))
   }
 
-  /// `view_file` の step の読む先が作業フォルダの中か（`tool_info.parameters` の絶対パスの値を全部見る。無ければ通す。
+  /// 読む道具（[`READ_TOOLS`]）の step の読む先が作業フォルダの中か（`tool_info.parameters` の絶対パスの値を全部見る。無ければ通す。
   /// 外は agy の許可が要り、非対話では断られるが、もう一段の守りとして止める）。
   fn reads_inside_workspace(&self, step: &Value) -> bool {
     let Role::Reader(workspace) = &self.role else {
@@ -573,6 +597,17 @@ impl AgyConverter {
       .map(str::to_string);
     if init.get("agent").and_then(Value::as_str) == Some(self.agent_name()) {
       self.init_seen = true;
+      self.cli_tools = init
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+          tools
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect::<HashSet<_>>()
+        })
+        .filter(|tools| !tools.is_empty());
       // Web を許した修正の会話で、版の道具の一覧に search_web が無い（この版では検索できない）。黙って落とさず、検索なしで
       // 続ける。一覧が無ければ見分けられないので知らせない
       let web = matches!(&self.role, Role::Editor(folder) if folder.web);
@@ -595,9 +630,28 @@ impl AgyConverter {
     self.not_configured("init", message);
   }
 
+  /// 道具の名前が、許した道具（修正の会話と Web の道具）でも、この版の agy の道具の一覧（init.tools）でもないか。agy の版が
+  /// 変わって出力の名前が変わったとき（1.6 の read_file など）にそうなる。一覧が無い・名前が空なら見分けられないので false
+  /// （許したもの以外の道具として止める）。
+  fn is_unfamiliar_tool(&self, name: &str) -> bool {
+    let familiar = name.is_empty()
+      || EDITOR_TOOLS.iter().any(|(tool, ..)| *tool == name)
+      || WEB_TOOLS.iter().any(|(tool, _)| *tool == name);
+    !familiar && self.cli_tools.as_ref().is_some_and(|tools| !tools.contains(name))
+  }
+
   /// 修正の会話の道具の step。確かめて（check_editor_step）、はじめて見たら `ToolUse`、終わったら `ToolResult` を流す。
-  /// id は step_index（ACTIVE と DONE で同じ）。
+  /// id は step_index（ACTIVE と DONE で同じ）。知らない名前の道具は、許したもの以外の道具と同じく止めるが、理由は
+  /// `CliVersionMismatch`（CLI の更新では直らない。画面は別の AI か NIHO editor の更新を勧める）。
   fn handle_editor_tool(&mut self, name: &str, step: &Value, events: &mut Vec<TurnEvent>) {
+    if self.is_unfamiliar_tool(name) {
+      self.breach = Some(Breach {
+        kind: tool_kind(name),
+        code: ReasonCode::CliVersionMismatch,
+        message: UNFAMILIAR_TOOL_MESSAGE.to_string(),
+      });
+      return;
+    }
     let Role::Editor(folder) = &self.role else {
       return;
     };
@@ -693,7 +747,7 @@ impl AgyConverter {
           return;
         }
         match self.role {
-          Role::Reader(_) if name == READ_TOOL => {
+          Role::Reader(_) if READ_TOOLS.contains(&name) => {
             if !self.reads_inside_workspace(step) {
               self.not_configured("read_outside", READ_OUTSIDE_MESSAGE);
             }
@@ -1235,6 +1289,44 @@ mod tests {
     );
   }
 
+  /// agy 1.6 の読む道具の step（名前は read_file、読む先は `Path`。2026-12-21 の agy 1.6.1 の実機の形）。
+  fn read_file(index: u64, state: &str, path: &str) -> String {
+    step_line(
+      CONVERSATION,
+      index,
+      state,
+      "tool",
+      json!({"tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":path}}}),
+    )
+  }
+
+  #[test]
+  fn reader_accepts_the_agy_1_6_read_file_inside_the_workspace_only() {
+    let mut converter = reader();
+    feed(
+      &mut converter,
+      &[
+        init_with_agent(READER_AGENT_NAME, AGY_1_6_1_TOOLS),
+        user_input(CONVERSATION),
+        read_file(1, "ACTIVE", "/private/var/x/turn-1/ws/part-01.wav"),
+        read_file(1, "DONE", "/var/x/turn-1/ws/part-01.wav"),
+      ],
+    );
+    assert!(converter.breach().is_none());
+    let mut converter = reader();
+    feed(
+      &mut converter,
+      &[
+        init_with_agent(READER_AGENT_NAME, AGY_1_6_1_TOOLS),
+        read_file(1, "ACTIVE", "/Users/me/.ssh/id_ed25519"),
+      ],
+    );
+    assert_eq!(
+      converter.breach().map(|breach| (breach.kind.as_str(), breach.code)),
+      Some(("read_outside", ReasonCode::NotConfigured))
+    );
+  }
+
   #[test]
   fn reader_denied_actions_are_a_retryable_failure() {
     let mut converter = reader();
@@ -1626,7 +1718,8 @@ mod tests {
       let events = feed(
         &mut converter,
         &[
-          init_line(EDITOR_AGENT_NAME),
+          // 本物の一覧（ほかの道具は一覧にある。一覧に無い名前は editor_tools_unknown_to_this_agy_are_a_version_mismatch）
+          init_with_agent(EDITOR_AGENT_NAME, AGY_1_6_1_TOOLS),
           user_input(CONVERSATION),
           tool_step(1, "ACTIVE", name, parameters.clone()),
           step_line(
@@ -1670,6 +1763,266 @@ mod tests {
       ],
     );
     assert_eq!(editor_breach(&converter).map(|breach| breach.0), Some("subagent"));
+  }
+
+  /// agy 1.6.1 の init の道具の一覧（2026-12-21 の実機。独自のエージェントでも版の全体が出る。step の名前の read_file・
+  /// write_file・edit_file はこの一覧に無い）。
+  const AGY_1_6_1_TOOLS: &[&str] = &[
+    "ask_custom_permission",
+    "ask_permission",
+    "ask_question",
+    "browser_click_element",
+    "browser_drag_pixel_to_pixel",
+    "browser_get_dom",
+    "browser_get_network_request",
+    "browser_input",
+    "browser_list_network_requests",
+    "browser_mouse_down",
+    "browser_mouse_up",
+    "browser_move_mouse",
+    "browser_press_key",
+    "browser_refresh_page",
+    "browser_resize_window",
+    "browser_scroll",
+    "browser_scroll_dom",
+    "browser_select_option",
+    "browser_subagent",
+    "call_mcp_tool",
+    "capture_browser_console_logs",
+    "capture_browser_screenshot",
+    "click_browser_pixel",
+    "command_status",
+    "define_subagent",
+    "delete_knowledge",
+    "execute_browser_javascript",
+    "find_by_name",
+    "finish",
+    "generate_image",
+    "grep_search",
+    "invoke_subagent",
+    "list_browser_pages",
+    "list_dir",
+    "list_permissions",
+    "list_plugin_accounts",
+    "list_resources",
+    "manage_inbox",
+    "manage_subagents",
+    "manage_task",
+    "multi_replace_file_content",
+    "notebook_edit",
+    "notebook_execution",
+    "open_browser_url",
+    "read_browser_page",
+    "read_resource",
+    "read_url_content",
+    "replace_file_content",
+    "run_command",
+    "run_workflow",
+    "schedule",
+    "search_marketplace",
+    "search_web",
+    "sed_file",
+    "send_command_input",
+    "send_message",
+    "view_file",
+    "wait",
+    "wait_5_seconds",
+    "write_to_file",
+  ];
+
+  fn init_with_agent(agent: &str, tools: &[&str]) -> String {
+    json!({"event":"init","init":{"model":"gemini-helium-high","cwd":"/x","tools":tools,"permission_mode":"accept-edits","agent":agent}}).to_string()
+  }
+
+  #[test]
+  fn editor_reads_and_writes_with_the_agy_1_6_tool_names() {
+    let work = editor_dir("agy-1-6");
+    let folder = &work.folder;
+    let document = folder.dir.join("artifacts").join("abc12345.md");
+    let created = folder.dir.join("artifacts").join("new12345.md");
+    let mut converter = AgyConverter::editor(None, folder.clone());
+    // 1.6.1 の実機の並び（書く道具の引数は Path だけで、中身は来ない）
+    let events = feed(
+      &mut converter,
+      &[
+        init_with_agent(EDITOR_AGENT_NAME, AGY_1_6_1_TOOLS),
+        user_input(CONVERSATION),
+        step_line(CONVERSATION, 1, "DONE", "agent_response", json!({})),
+        tool_step(2, "ACTIVE", "read_file", json!({"Path":document})),
+        tool_step(2, "DONE", "read_file", json!({"Path":document})),
+        tool_step(4, "ACTIVE", "edit_file", json!({"Path":document})),
+        tool_step(4, "DONE", "edit_file", json!({"Path":document})),
+        tool_step(5, "ACTIVE", "write_file", json!({"Path":created})),
+        tool_step(5, "DONE", "write_file", json!({"Path":created})),
+        step_line(
+          CONVERSATION,
+          6,
+          "DONE",
+          "agent_response",
+          json!({"text_delta":"見出しを直しました。"}),
+        ),
+        result_line(json!({"response":"見出しを直しました。"})),
+      ],
+    );
+    let tool_use = |id: &str, name: &str, summary: &str| TurnEvent::ToolUse {
+      id: id.into(),
+      name: name.into(),
+      summary: summary.into(),
+    };
+    let tool_result = |id: &str, name: &str| TurnEvent::ToolResult {
+      id: id.into(),
+      name: name.into(),
+      ok: true,
+    };
+    assert_eq!(
+      events,
+      vec![
+        tool_use("step-2", "Read", "abc12345.md"),
+        tool_result("step-2", "Read"),
+        tool_use("step-4", "Edit", "abc12345.md"),
+        tool_result("step-4", "Edit"),
+        tool_use("step-5", "Write", "new12345.md"),
+        tool_result("step-5", "Write"),
+        TurnEvent::TextDelta("見出しを直しました。".into()),
+      ]
+    );
+    assert!(converter.breach().is_none());
+    assert!(matches!(converter.conclude("", 1), TurnEvent::Done { text, .. } if text == "見出しを直しました。"));
+  }
+
+  #[test]
+  fn editor_checks_the_agy_1_6_paths_like_before() {
+    let work = editor_dir("agy-1-6-breach");
+    let folder = &work.folder;
+    let dir = folder.dir.to_string_lossy().into_owned();
+    let cases: Vec<(&str, Value, &str, &str)> = vec![
+      (
+        "read_file",
+        json!({"Path":"/etc/passwd"}),
+        "path_outside",
+        OUTSIDE_PATH_MESSAGE,
+      ),
+      (
+        "read_file",
+        json!({"Path":"artifacts/abc12345.md"}),
+        "path_outside",
+        OUTSIDE_PATH_MESSAGE,
+      ),
+      (
+        "write_file",
+        json!({"Path":"/tmp/niho-docs-outside.md"}),
+        "path_outside",
+        OUTSIDE_PATH_MESSAGE,
+      ),
+      (
+        "edit_file",
+        json!({"Path":format!("{dir}/transcript.md")}),
+        "write_outside",
+        OUTSIDE_WRITE_MESSAGE,
+      ),
+      (
+        "write_file",
+        json!({"Path":format!("{dir}/artifacts/notes.txt")}),
+        "write_outside",
+        OUTSIDE_WRITE_MESSAGE,
+      ),
+      (
+        "edit_file",
+        json!({"Path":format!("{dir}/artifacts/.hidden.md")}),
+        "write_outside",
+        OUTSIDE_WRITE_MESSAGE,
+      ),
+    ];
+    for (name, parameters, kind, message) in cases {
+      let mut converter = AgyConverter::editor(None, folder.clone());
+      let events = feed(
+        &mut converter,
+        &[
+          init_with_agent(EDITOR_AGENT_NAME, AGY_1_6_1_TOOLS),
+          tool_step(1, "ACTIVE", name, parameters.clone()),
+        ],
+      );
+      assert!(events.is_empty(), "{name} {parameters}: {events:?}");
+      assert_eq!(
+        editor_breach(&converter),
+        Some((kind, ReasonCode::NotConfigured, message)),
+        "{name} {parameters}"
+      );
+    }
+    // 書き先（Path）の無いまま終わった書く道具も止める
+    let mut converter = AgyConverter::editor(None, folder.clone());
+    feed(
+      &mut converter,
+      &[
+        init_with_agent(EDITOR_AGENT_NAME, AGY_1_6_1_TOOLS),
+        tool_step(1, "ACTIVE", "edit_file", json!({})),
+        tool_step(1, "DONE", "edit_file", json!({})),
+      ],
+    );
+    assert_eq!(
+      editor_breach(&converter),
+      Some(("write_target_unknown", ReasonCode::NotConfigured, OUTSIDE_WRITE_MESSAGE))
+    );
+  }
+
+  #[test]
+  fn editor_tools_unknown_to_this_agy_are_a_version_mismatch() {
+    let work = editor_dir("unfamiliar");
+    let folder = &work.folder;
+    let path = json!({"Path":folder.dir.join("artifacts").join("abc12345.md")});
+    let breach_of = |init: String, name: &str| {
+      let mut converter = AgyConverter::editor(None, folder.clone());
+      let events = feed(&mut converter, &[init, tool_step(1, "ACTIVE", name, path.clone())]);
+      assert!(events.is_empty(), "{name}: {events:?}");
+      converter
+        .breach()
+        .map(|breach| (breach.kind.clone(), breach.code, breach.message.clone()))
+    };
+    // 次の版でまた名前が変わった（許した道具でも、この版の一覧にも無い）: CLI の更新を勧めない別の理由で止める
+    assert_eq!(
+      breach_of(init_with_agent(EDITOR_AGENT_NAME, AGY_1_6_1_TOOLS), "open_file"),
+      Some((
+        "tool:open_file".to_string(),
+        ReasonCode::CliVersionMismatch,
+        UNFAMILIAR_TOOL_MESSAGE.to_string()
+      ))
+    );
+    assert!(!UNFAMILIAR_TOOL_MESSAGE.contains("CLI を最新に更新"));
+    // 一覧にある道具（コマンド実行・Web を切った回の検索）は、今までどおり許したもの以外の道具として止める
+    for name in ["run_command", "search_web", "browser_subagent"] {
+      assert_eq!(
+        breach_of(init_with_agent(EDITOR_AGENT_NAME, AGY_1_6_1_TOOLS), name),
+        Some((
+          format!("tool:{name}"),
+          ReasonCode::NotConfigured,
+          EDITOR_TOOL_MESSAGE.to_string()
+        )),
+        "{name}"
+      );
+    }
+    // 一覧が無い・空のときは見分けられないので、今までどおり
+    for init in [
+      init_with_agent(EDITOR_AGENT_NAME, &[]),
+      json!({"event":"init","init":{"agent":EDITOR_AGENT_NAME}}).to_string(),
+    ] {
+      assert_eq!(
+        breach_of(init, "open_file").map(|breach| breach.1),
+        Some(ReasonCode::NotConfigured)
+      );
+    }
+    // 工程の実行（道具無し）は、知らない名前でも今までどおり
+    let mut writer = AgyConverter::new(None);
+    feed(
+      &mut writer,
+      &[
+        init_with_agent(AGENT_NAME, AGY_1_6_1_TOOLS),
+        tool_step(1, "ACTIVE", "read_file", path.clone()),
+      ],
+    );
+    assert_eq!(
+      writer.breach().map(|breach| (breach.kind.as_str(), breach.code)),
+      Some(("tool:read_file", ReasonCode::NotConfigured))
+    );
   }
 
   fn web_editor_dir(name: &str) -> EditorDir {

@@ -321,7 +321,8 @@ function reasonMessages(ai: string, cli: string): Record<ReasonCode, string> {
     SessionNotFound: "このMacに前の会話の記録が見つかりませんでした。もう一度実行してください。",
     Timeout: "時間の上限に達したため、途中で止めました。もう一度実行してください。",
     InvalidStream: `AIの返事を読み取れませんでした。もう一度実行してください。繰り返す場合は ${cli} を最新版に更新してください。`,
-    CliVersionMismatch: `この Mac の ${cli} が古いため実行できません。${cli} を最新版に更新してから、もう一度実行してください。`,
+    // 古い CLI のほか、新しい版の出力に NIHO editor が追いついていないときも（agy 1.6 の道具の名前）
+    CliVersionMismatch: `この Mac の ${cli} の版では実行できません。${cli} と NIHO editor を最新にしてから、もう一度実行してください。`,
     TransientFailure: "AIの作業が途中で止まりました。もう一度実行してください。",
     ModelNotFound: "設定のモデルが使えません。設定でモデルを確かめてから、もう一度実行してください。",
   };
