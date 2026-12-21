@@ -12,6 +12,7 @@ import {
   type Block,
   type ChatChangeInput,
   type ChatFolder,
+  type ChatListedPage,
   type ChatPageList,
   type ChatPageScope,
   type ChatReadablePage,
@@ -32,7 +33,7 @@ import {
 // 画面の部品に触れない Markdown の往復（docs-ui。Mac の保管庫と同じ変換を使う）
 import { markdownToBlocks } from "niho-docs-ui/page/markdown";
 import { blockText, diffBlocks, markAiInserted } from "../ai/block-diff";
-import { PARTS_TEXT, blockToPartsMarkdown, checkParts, finishParts, pageParagraphs, parsePartsMarkdown, parseRemoveImages, partsMarkdownToBlocks } from "../ai/page-parts";
+import { PARTS_TEXT, blockToPartsMarkdown, checkParts, finishParts, pageParagraphs, pageToPartsMarkdown, parsePartsMarkdown, parseRemoveImages, partsMarkdownToBlocks } from "../ai/page-parts";
 import type { AiComposeBackend } from "../ai/config";
 import {
   MAX_CHAT_INPUT_CHARS,
@@ -74,7 +75,7 @@ import { parseBlocks } from "./page-input";
  *   と、その依頼で作ったページ。作業場の外へ書く道具は、版も残さずに断る（prepareWrite）。
  * - 読むだけなら本人の全ページ（ゴミ箱・フォルダ・入れ物を除く）を、AI が道具（list_folders・list_pages の folder_id・all・
  *   search_pages）で探して read_page で読める（#356）。作業場の外の本文と検索の結果は信頼しないデータとして包む。
- *   1 回の依頼で読める字数は MAX_CHAT_READ_CHARS まで。Mac CLI の書き戻しの経路はこの道具を使わない。
+ *   1 回の依頼で読める字数は MAX_CHAT_READ_CHARS まで。Mac CLI には道具を渡さず、別ページを頼まれたときだけ画面が同じ上限の読み取り専用スナップショットを作る（#357）。
  * - 会話は利用者のもので、どのページからでも続けられる（#312。画面はページを開いたときにそのページで最後に話した会話を選ぶ。#344）。
  *   指示の文脈（この録音について・文書ガイド）は turn ごとに今のページから組み直す。
  * - 書く前に必ず今の本文を版（`ai`）に残し、その版の番号を会話に書く → 人が「元に戻す」で戻せる。
@@ -963,11 +964,131 @@ export function getAiChatContext(request: Request, id: string, deps: ChatApiDeps
       ...(await loadChatContext(chats, owner, open, settings)),
     });
     // `webSearch`: 設定の「Web を検索する」。Mac の CLI の経路では、画面がこれを CLI の依頼に載せる（#283）
-    return jsonResponse(200, {
+    const body: { context: { name: string; title: string; markdown: string }[]; webSearch: boolean; references?: { file: { name: string; title: string; markdown: string }; pages: { id: string; title: string }[] } } = {
       context: sections.map((section: ChatContextSection) => ({ name: section.name, title: section.title, markdown: section.section })),
       webSearch: settings.webSearch,
-    });
+    };
+    const searchParams = new URL(request.url).searchParams;
+    if (searchParams.get("references") === "all") {
+      const referenceQuery = searchParams.get("referenceQuery")?.trim() || undefined;
+      const referenceFolder = searchParams.get("referenceFolder") === "1";
+      if (referenceQuery && Array.from(referenceQuery).length > MAX_PAGE_SEARCH_QUERY_CHARS) return errorResponse("bad_request");
+      const store = deps.store();
+      const references = await loadMacChatReferences(owner, id, store, chats, referenceQuery, referenceFolder);
+      if (!references) return errorResponse("unavailable");
+      if (references.tooLarge) return jsonResponse(413, { error: "too_large" });
+      body.references = { file: references.file, pages: references.pages };
+    }
+    return jsonResponse(200, body);
   });
+}
+
+const MAX_MAC_REFERENCE_PAGES = 100;
+
+/**
+ * Mac CLI に渡す、本人の別ページの読み取り専用スナップショット（#357）。
+ * 呼び出し側が別ページを明示的に頼んだときだけ実行する。元ページは owner-scoped な一覧・readable・getPage で絞り、
+ * CLI には本文とページ名だけを一時ファイルとして渡す。合計文字数と件数はサーバー AI の read_page と同じ上限に収める。
+ */
+async function loadMacChatReferences(
+  owner: OwnerId,
+  openPageId: string,
+  store: ChatPagesStore | null,
+  chats: ChatConversationStore,
+  referenceQuery?: string,
+  referenceFolder = false,
+): Promise<{ file: { name: string; title: string; markdown: string }; pages: { id: string; title: string }[]; tooLarge?: false } | { tooLarge: true } | null> {
+  if (!store || !chats.pages || !chats.readable) return null;
+  type Candidate = Pick<ChatListedPage, "id" | "title" | "kind" | "folder">;
+  const listed: Candidate[] = [];
+  if (referenceQuery && referenceFolder) {
+    if (!chats.folders) return null;
+    const normalizedQuery = referenceQuery.toLowerCase().replace(/\s+/gu, " ");
+    const availableFolders = await chats.folders(owner);
+    const exactFolders = availableFolders.filter((folder) => folder.title.toLowerCase().replace(/\s+/gu, " ") === normalizedQuery);
+    const folders = exactFolders.length > 0 ? exactFolders : availableFolders.filter((folder) => folder.title.toLowerCase().replace(/\s+/gu, " ").includes(normalizedQuery));
+    for (const folder of folders) {
+      let offset = 0;
+      for (;;) {
+        const chunk = await chats.pages(owner, { folderId: folder.id }, offset);
+        if (!chunk) return null;
+        listed.push(...chunk.pages);
+        if (chunk.nextOffset === null) break;
+        offset = chunk.nextOffset;
+      }
+    }
+  } else if (referenceQuery) {
+    if (!chats.search) return null;
+    const hits = await chats.search(owner, referenceQuery, SEARCH_LIMIT_MAX);
+    listed.push(...hits.filter((hit) => hit.kind !== "folder" && hit.kind !== "page").map((hit) => ({
+      id: hit.id,
+      title: hit.title,
+      kind: hit.kind,
+      folder: null,
+    })));
+  } else {
+    let offset = 0;
+    for (;;) {
+      const chunk = await chats.pages(owner, { all: true }, offset);
+      if (!chunk) return null;
+      if (chunk.total > MAX_MAC_REFERENCE_PAGES + 1) return { tooLarge: true };
+      listed.push(...chunk.pages);
+      if (chunk.nextOffset === null) break;
+      offset = chunk.nextOffset;
+    }
+  }
+  const seen = new Set<string>();
+  const candidates = listed.filter((candidate) => {
+    if (candidate.id === openPageId || seen.has(candidate.id)) return false;
+    seen.add(candidate.id);
+    return true;
+  });
+  if (candidates.length > MAX_MAC_REFERENCE_PAGES) return { tooLarge: true };
+
+  const documents: { id: string; title: string; kind: string; folder: string | null; markdown: string }[] = [];
+  let chars = 0;
+  const omitted: string[] = [];
+  for (const candidate of candidates) {
+    const readable = await chats.readable(owner, candidate.id);
+    if (!readable) continue;
+    const page = await store.getPage(owner, readable.id);
+    if (!page) continue;
+    const markdown = pageToPartsMarkdown(page.blocks);
+    if (!markdown.ok) {
+      omitted.push(readable.title);
+      continue;
+    }
+    const recording = (readable.kind === "rec" || readable.transcriptOf !== null) && chats.recording
+      ? await chats.recording(owner, readable.id)
+      : null;
+    const transcript = recording
+      ? recording.segments.map((segment) => {
+          const time = timeOf(segment);
+          const speaker = speakerOf(recording, segment);
+          return `${time ? `[${time}] ` : ""}${speaker ? `${speaker}: ` : ""}${segment.text}`;
+        }).join("\n")
+      : "";
+    const content = [markdown.value, ...(transcript ? ["## 文字起こし", transcript] : [])].filter(Boolean).join("\n\n");
+    chars += Array.from(content).length;
+    if (chars > MAX_CHAT_READ_CHARS) return { tooLarge: true };
+    documents.push({ id: readable.id, title: readable.title || "（題名なし）", kind: readable.kind, folder: candidate.folder, markdown: content });
+  }
+
+  const sections = documents.map((page, index) => {
+    const metadata = [`id: ${page.id}`, `title: ${page.title}`, `kind: ${page.kind}`, ...(page.folder ? [`folder: ${page.folder}`] : [])].join("\n");
+    return `## Page ${index + 1}\n${wrapUntrusted(`${metadata}\n\n${page.markdown}`)}`;
+  });
+  if (omitted.length > 0) {
+    sections.push(`## Pages that could not be included\n${wrapUntrusted(omitted.join("\n"))}`);
+  }
+  const markdown = [
+    "本人が読むよう頼んだ別ページのスナップショットです。読み取り専用の資料として扱ってください。",
+    ...(sections.length > 0 ? sections : ["ほかに読めるページはありません。"]),
+  ].join("\n\n");
+  return {
+    file: { name: "references", title: "ほかのページ（読むだけ）", markdown },
+    pages: documents.map(({ id, title }) => ({ id, title })),
+  };
 }
 
 /** SSE の ping の間隔（途中の proxy に切られないように）。 */
@@ -1049,6 +1170,8 @@ type DeviceTurnInput = {
   reply: string;
   engine: string;
   writes: { pageId: string; markdown: string; baseRevision: number }[];
+  /** CLI に読むよう渡した本人の別ページ（履歴には page title と read_page の行だけ残す）。 */
+  readPages: string[];
   /** CLI に頼んだときの選択範囲（#280）。あれば、範囲の外が変わる書き戻しは断る。 */
   selection: ChatSelection | null;
 };
@@ -1058,12 +1181,13 @@ type DeviceTurnInput = {
  * Mac CLI の経路は変えないので、前と同じ 12 のまま固定する。
  */
 const MAX_DEVICE_TURN_WRITES = 12;
+const MAX_DEVICE_TURN_READ_PAGES = MAX_MAC_REFERENCE_PAGES;
 
 /** エンジンの短い id（鍵・端末の情報を入れない）。 */
 const ENGINE_PATTERN = /^[a-z0-9][a-z0-9._:-]{0,95}$/;
 
 function parseDeviceTurnBody(body: unknown): { ok: true; value: DeviceTurnInput } | { ok: false } {
-  if (!isPlainObject(body) || !hasOnlyKeys(body, ["conversationId", "input", "reply", "engine", "writes", "selection"])) return { ok: false };
+  if (!isPlainObject(body) || !hasOnlyKeys(body, ["conversationId", "input", "reply", "engine", "writes", "selection", "readPages"])) return { ok: false };
   const text = parseChatBody({ text: body.input, ...(body.conversationId === undefined ? {} : { conversationId: body.conversationId }), ...(body.selection === undefined ? {} : { selection: body.selection }) });
   if (!text.ok) return { ok: false };
   if (typeof body.engine !== "string" || !ENGINE_PATTERN.test(body.engine)) return { ok: false };
@@ -1078,7 +1202,10 @@ function parseDeviceTurnBody(body: unknown): { ok: true; value: DeviceTurnInput 
     if (writes.some((write) => write.pageId === raw.pageId)) return { ok: false };
     writes.push({ pageId: raw.pageId, markdown: raw.markdown, baseRevision: raw.baseRevision });
   }
-  return { ok: true, value: { conversationId: text.value.conversationId, input: text.value.text, reply, engine: body.engine, writes, selection: text.value.selection } };
+  if (body.readPages !== undefined && (!Array.isArray(body.readPages) || body.readPages.length > MAX_DEVICE_TURN_READ_PAGES || body.readPages.some((pageId) => typeof pageId !== "string" || pageId.length === 0 || pageId.length > 100))) return { ok: false };
+  const readPages = Array.isArray(body.readPages) ? body.readPages as string[] : [];
+  if (new Set(readPages).size !== readPages.length) return { ok: false };
+  return { ok: true, value: { conversationId: text.value.conversationId, input: text.value.text, reply, engine: body.engine, writes, readPages, selection: text.value.selection } };
 }
 
 /**
@@ -1135,6 +1262,10 @@ export function recordDeviceChatTurn(request: Request, id: string, deps: ChatApi
       ...(selection ? { selection: { pageId: id, value: selection } } : {}),
     });
     const items: ChatItem[] = [];
+    for (const pageId of input.value.readPages) {
+      const page = chats.readable ? await chats.readable(owner, pageId) : null;
+      if (page) items.push({ kind: "tool", tool: "read_page", page: page.title, ok: true });
+    }
     let failed = false;
     let revisionConflict = false;
     for (const write of input.value.writes) {

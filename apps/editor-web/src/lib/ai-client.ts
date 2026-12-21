@@ -263,11 +263,19 @@ export type AiContextFile = { name: string; title: string; markdown: string };
 const CONTEXT_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** Mac の CLI に渡すもの: 文脈のファイルと、設定の「Web を検索する」（古いサーバーが返さないときは ON）。 */
-export type AiChatContext = { files: AiContextFile[]; webSearch: boolean };
+export type AiChatContext = {
+  files: AiContextFile[];
+  webSearch: boolean;
+  /** 別ページを頼まれたときだけ付く、読み取り専用の一時ファイルと履歴用の page refs。 */
+  references?: { file: AiContextFile; pages: { id: string; title: string }[] };
+};
 
-/** Mac の CLI に渡す文脈（あなたについて・この録音について・文書ガイド・固有名詞。無いものは含まれない）と、Web の検索の設定。 */
-export async function fetchAiChatContext(pageId: string, options: { signal?: AbortSignal } = {}): Promise<AiChatContext> {
-  const data = await get(pagePath(pageId, "/ai/context"), options.signal);
+/** Mac CLI の文脈（基本の 4 節と Web 検索設定。必要な依頼だけ別ページの読み取り専用参照も付く）。 */
+export async function fetchAiChatContext(pageId: string, options: { signal?: AbortSignal; includeReferences?: boolean; referenceTarget?: { query: string; folder: boolean } | null } = {}): Promise<AiChatContext> {
+  const contextPath = options.includeReferences
+    ? `/ai/context?references=all${options.referenceTarget ? `&referenceQuery=${encodeURIComponent(options.referenceTarget.query)}&referenceFolder=${options.referenceTarget.folder ? "1" : "0"}` : ""}`
+    : "/ai/context";
+  const data = await get(pagePath(pageId, contextPath), options.signal);
   if (!isRecord(data) || !Array.isArray(data.context)) throw new AiRequestError("failed");
   const files: AiContextFile[] = [];
   for (const item of data.context) {
@@ -276,7 +284,21 @@ export async function fetchAiChatContext(pageId: string, options: { signal?: Abo
     }
     files.push({ name: item.name, title: item.title, markdown: item.markdown });
   }
-  return { files, webSearch: typeof data.webSearch === "boolean" ? data.webSearch : true };
+  if (!options.includeReferences) return { files, webSearch: typeof data.webSearch === "boolean" ? data.webSearch : true };
+  if (!isRecord(data.references) || !isRecord(data.references.file) || !Array.isArray(data.references.pages)) throw new AiRequestError("failed");
+  const rawFile = data.references.file;
+  if (rawFile.name !== "references" || typeof rawFile.title !== "string" || typeof rawFile.markdown !== "string") throw new AiRequestError("failed");
+  const pages: { id: string; title: string }[] = [];
+  for (const page of data.references.pages) {
+    if (!isRecord(page) || typeof page.id !== "string" || page.id.length === 0 || page.id.length > 100 || typeof page.title !== "string") throw new AiRequestError("failed");
+    pages.push({ id: page.id, title: page.title });
+  }
+  if (pages.length > 100 || new Set(pages.map((page) => page.id)).size !== pages.length) throw new AiRequestError("failed");
+  return {
+    files,
+    webSearch: typeof data.webSearch === "boolean" ? data.webSearch : true,
+    references: { file: { name: "references", title: rawFile.title, markdown: rawFile.markdown }, pages },
+  };
 }
 
 /** 1 つの会話とその発言（古い順）。 */
@@ -427,7 +449,7 @@ export async function streamAiChat(
 }
 
 /** Mac CLI の完了結果を保存する。通信が途切れたら保存済みか不明なので、この関数は自動再送しない。 */
-export async function recordDeviceAiChat(pageId: string, body: { conversationId?: string; input: string; reply: string; engine: string; writes: DeviceChatWrite[]; selection?: ChatSelection }): Promise<AiChatResult> {
+export async function recordDeviceAiChat(pageId: string, body: { conversationId?: string; input: string; reply: string; engine: string; writes: DeviceChatWrite[]; selection?: ChatSelection; readPages?: string[] }): Promise<AiChatResult> {
   const data = await post(pagePath(pageId, "/ai/chat/turns"), body);
   // Device turns save the page before best-effort conversation history. Preserve a successful page response
   // even when that history write failed, so the editor can refresh the changed page and tell the user.

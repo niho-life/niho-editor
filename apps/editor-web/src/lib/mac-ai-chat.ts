@@ -29,6 +29,7 @@ export const MAC_AI_ERROR_TEXT = {
   session: "CLI で前の会話の続きを見つけられませんでした。ページには反映していません。新しい会話で頼んでください。",
   failed: "CLI の依頼を終えられませんでした。ページには反映していません。",
   context: "文書ガイドなど、AI に渡す資料を読めませんでした。ページには反映していません。もう一度お試しください。",
+  references_too_large: "別ページの参照量が CLI の上限を超えています。対象のページを絞るか、サーバー AI に切り替えてください。",
   login_waiting: "CLI のログインを待っています。ログインが終わってから、もう一度お試しください。ページには反映していません。",
 } as const;
 
@@ -74,6 +75,30 @@ export function macEngineStatus(engine: ShellAiEngine): string {
 
 export function macEngineReady(engine: ShellAiEngine): boolean {
   return engine.installed && engine.authenticated && macEngineModels(engine).length > 0;
+}
+
+/** 別ページを読む依頼のときだけ、画面が本人のページを読み取り専用の一時参照へ集める。 */
+export function wantsMacPageReferences(instruction: string): boolean {
+  const text = instruction.toLowerCase();
+  const target = /(?:ページ|文書|資料|ドキュメント|page|document|folder)/iu.test(text);
+  if (!target) return false;
+  const currentOnly = /(?:この|今の|開いている|this|current).{0,8}(?:ページ|page)/iu.test(text);
+  const scoped = /(?:(?:ほか|他|別|違う)(?:の)?(?:ページ|文書|資料|ドキュメント)|(?:全|すべての|全ての|全部の|これまでの|今までの|過去の|以前の|前の)(?:ページ|文書|資料|ドキュメント)|(?:前回|以前|過去)の(?:会議|打合せ|インタビュー)?(?:記録|議事録|文書|資料)|(?:other|another|previous|past)\s+(?:pages?|documents?)|all\s+(?:my\s+)?(?:pages?|documents?)|フォルダ|フォルダー|folder)/iu.test(text);
+  const readIntent = /(?:読|見|参照|参考|確認|目を通|要約|まとめ|read|look|review|summar)/iu.test(text);
+  const searchIntent = /(?:探|検索|一覧|比べ|比較|調べ|search|find|list|compare)/iu.test(text);
+  if (currentOnly && !scoped) return false;
+  return (scoped && (readIntent || searchIntent)) || (searchIntent && !currentOnly);
+}
+
+/** 明示したページ名・フォルダ名（引用符で囲まれた範囲）を、サーバー側の参照範囲に渡す。 */
+export function macPageReferenceTarget(instruction: string): { query: string; folder: boolean } | null {
+  const quoted = /(?:「([^」]{1,100})」|『([^』]{1,100})』|["“]([^"”]{1,100})["”])/u.exec(instruction);
+  if (!quoted) return null;
+  const query = (quoted[1] ?? quoted[2] ?? quoted[3] ?? "").trim();
+  if (!query) return null;
+  const before = instruction.slice(Math.max(0, quoted.index - 40), quoted.index).toLowerCase();
+  const after = instruction.slice(quoted.index + quoted[0].length, quoted.index + quoted[0].length + 20).toLowerCase();
+  return { query, folder: /(?:フォルダ|フォルダー|folder)/u.test(`${before} ${after}`) };
 }
 
 /**
