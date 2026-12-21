@@ -22,6 +22,7 @@ export const MAC_AI_ERROR_TEXT = {
   invalid_result: "CLI の結果を確認できませんでした。ページには反映していません。",
   edited: "CLI の作業中にページが編集されました。結果は保存せず、もう一度頼んでください。",
   blocked: "CLI を許可した範囲（文書の書き換えだけ）で動かせなかったため止めました。ページには反映していません。もう一度試すか、CLI を更新するか、別の AI を選んでください。",
+  cli_version: "この Mac の CLI の版に、NIHO editor の Mac アプリがまだ対応していません。ページには反映していません。別の AI を選ぶか、Mac アプリの更新を待ってから、もう一度試してください。",
   usage_limit: "CLI の利用上限に達しました。ページには反映していません。時間をおいてから、もう一度お試しください。",
   model: "選んだモデルをこの CLI で使えませんでした。ページには反映していません。別のモデルを選んでください。",
   timed_out: "CLI が時間内に終わりませんでした。ページには反映していません。",
@@ -82,6 +83,8 @@ export function macEngineReady(engine: ShellAiEngine): boolean {
 const ERROR_OF_REASON: Readonly<Record<string, MacAiErrorCode>> = {
   CliLoginRequired: "auth",
   NotConfigured: "blocked",
+  // CLI の版が変わり、知らない名前の道具が来た（agy 1.6 で read_file などに変わったときのように）。CLI を更新しても直らないので「更新して」と言わない
+  CliVersionMismatch: "cli_version",
   UsageLimitReached: "usage_limit",
   ModelNotFound: "model",
   Timeout: "timed_out",

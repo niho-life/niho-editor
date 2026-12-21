@@ -106,7 +106,8 @@ pub enum ReasonCode {
   Timeout,
   /// CLI の出力（stream-json）を読み取れなかった（crate は使わない。壊れた出力は TransientFailure になる）。
   InvalidStream,
-  /// CLI に必要なフラグが無い（crate は使わない。古い CLI は provider_status の `missing_cli_flags` で分かる）。
+  /// この版の CLI の出力に、アプリが対応していない（crate の `CliVersionMismatch`。agy の版が変わり、道具の名前が知らない
+  /// ものになった等。古い CLI のフラグ不足は provider_status の `missing_cli_flags` で分かる）。
   CliVersionMismatch,
   TransientFailure,
   /// 設定のモデルをこの CLI で使えない。

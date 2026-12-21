@@ -24,6 +24,7 @@ pub(crate) fn reason_message(provider: Provider, code: ReasonCode) -> String {
     ReasonCode::TransientFailure => format!("{label} の実行に失敗しました。"),
     ReasonCode::ModelNotFound => format!("{label} でこのモデルを使えません。設定のモデルを確かめてください。"),
     ReasonCode::TimedOut => format!("{label} が時間内に終わらなかったため止めました。"),
+    ReasonCode::CliVersionMismatch => format!("このMacの {label} の版に、NIHO editor がまだ対応していません。"),
   }
 }
 

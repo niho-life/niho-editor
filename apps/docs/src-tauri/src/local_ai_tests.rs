@@ -340,16 +340,26 @@ fn dev_fake_agy_edits_a_document_in_the_project_folder() {
   assert_eq!(fs::read_to_string(&document).unwrap(), "# 短い見出し\n\n本文。\n");
   assert!(!project.join(".agents").exists());
 
-  // 作業フォルダの外・artifacts/ の外・シェルは止める（文書も transcript.md も変わらない）
-  for (marker, part) in [
-    ("[fake:outside]", "作業フォルダの外のファイル"),
-    ("[fake:write_outside]", "文書（Markdown）の外"),
-    ("[fake:command]", "許したもの以外のツール"),
+  // 作業フォルダの外・artifacts/ の外・シェルは止める（文書も transcript.md も変わらない）。この版の agy の道具の一覧に無い
+  // 名前の道具も止めるが、理由は CliVersionMismatch（CLI の更新では直らないので、画面は別の文にする）
+  for (marker, part, code) in [
+    (
+      "[fake:outside]",
+      "作業フォルダの外のファイル",
+      ReasonCode::NotConfigured,
+    ),
+    (
+      "[fake:write_outside]",
+      "文書（Markdown）の外",
+      ReasonCode::NotConfigured,
+    ),
+    ("[fake:command]", "許したもの以外のツール", ReasonCode::NotConfigured),
+    ("[fake:unfamiliar]", "まだ知らない道具", ReasonCode::CliVersionMismatch),
   ] {
     let events = run(&runner, request(&format!("見出しを直して {marker}")));
     match last(&events) {
       TurnEvent::Error { reason_code, message } => {
-        assert_eq!(*reason_code, ReasonCode::NotConfigured, "{marker}");
+        assert_eq!(*reason_code, code, "{marker}");
         assert!(message.contains(part), "{marker}: {message}");
       }
       other => panic!("{marker}: {other:?}"),
@@ -361,6 +371,26 @@ fn dev_fake_agy_edits_a_document_in_the_project_folder() {
     );
     assert!(!project.join(".agents").exists());
   }
+
+  // agy 1.6 の出力の名前（read_file・edit_file、対象は Path）でも、同じく読んで直せる
+  fs::write(&document, "# とても長い見出し\n\n本文。\n").unwrap();
+  let events = run(&runner, request("見出しを短くして [fake:agy16]"));
+  let tools: Vec<(String, String)> = events
+    .iter()
+    .filter_map(|event| match event {
+      TurnEvent::ToolUse { name, summary, .. } => Some((name.clone(), summary.clone())),
+      _ => None,
+    })
+    .collect();
+  assert_eq!(
+    tools,
+    vec![
+      ("Read".to_string(), "k7m2q9xa.md".to_string()),
+      ("Edit".to_string(), "k7m2q9xa.md".to_string()),
+    ]
+  );
+  assert!(matches!(last(&events), TurnEvent::Done { .. }), "{events:?}");
+  assert_eq!(fs::read_to_string(&document).unwrap(), "# 短い見出し\n\n本文。\n");
 }
 
 #[test]

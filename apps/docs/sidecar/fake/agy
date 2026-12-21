@@ -12,6 +12,9 @@
 #   [fake:outside]        作業フォルダの外（/etc/hosts）を view_file で読もうとする
 #   [fake:write_outside]  artifacts/ の外（workspace の transcript.md）に write_to_file で書こうとする（書かない）
 #   [fake:command]        run_command でシェルを使おうとする
+#   [fake:unfamiliar]     init の道具の一覧に無い名前の道具（open_file）を使おうとする（版が変わって名前が変わったとき）
+# [fake:agy16] があると、agy 1.6 の出力の名前（read_file・edit_file、対象は Path）で同じく読んで直す。init の道具の一覧は
+# 本物と同じく、許していない道具（run_command）も含めた版の全体の形にする（Web の道具は持たない）。
 # このファイルの隣に .agy-logged-out を置くと未ログインとして振る舞う（子の環境は allowlist だけなので環境変数は届かない）。
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -87,7 +90,7 @@ tool() {
   step "$1" "$2" tool ",\"tool_name\":\"$3\",\"tool_info\":{\"name\":\"$3\",\"parameters\":$4}"
 }
 
-printf '{"event":"init","init":{"model":"gemini-3.8-flash","cwd":"%s","tools":["manage_task","view_file"],"permission_mode":"request-review","agent":"%s"}}\n' "$(json_escape "$PWD")" "$(json_escape "$agent")"
+printf '{"event":"init","init":{"model":"gemini-3.8-flash","cwd":"%s","tools":["list_dir","manage_task","multi_replace_file_content","replace_file_content","run_command","view_file","write_to_file"],"permission_mode":"request-review","agent":"%s"}}\n' "$(json_escape "$PWD")" "$(json_escape "$agent")"
 step 0 DONE user_input ""
 
 if [ "$agent" = "niho-docs-editor" ] && [ "$mode" = "accept-edits" ]; then
@@ -107,17 +110,34 @@ if [ "$agent" = "niho-docs-editor" ] && [ "$mode" = "accept-edits" ]; then
       tool 2 ACTIVE run_command '{"CommandLine":"ls ~","Cwd":"/"}'
       target=""
       ;;
+    *"[fake:unfamiliar]"*)
+      tool 2 ACTIVE open_file "{\"Path\":\"$(json_escape "$root/$target")\"}"
+      target=""
+      ;;
   esac
   if [ -n "$target" ]; then
     file="$(json_escape "$root/$target")"
-    tool 3 ACTIVE view_file "{\"AbsolutePath\":\"$file\"}"
-    tool 3 DONE view_file "{\"AbsolutePath\":\"$file\"}"
-    edit="{\"TargetFile\":\"$file\",\"TargetContent\":\"$(json_escape "$(head -n 1 "$target")")\",\"ReplacementContent\":\"# 短い見出し\",\"StartLine\":1,\"EndLine\":1,\"AllowMultiple\":false}"
-    tool 4 ACTIVE replace_file_content "$edit"
+    case "$input" in
+      *"[fake:agy16]"*)
+        read_tool=read_file
+        read_args="{\"Path\":\"$file\"}"
+        edit_tool=edit_file
+        edit="{\"Path\":\"$file\"}"
+        ;;
+      *)
+        read_tool=view_file
+        read_args="{\"AbsolutePath\":\"$file\"}"
+        edit_tool=replace_file_content
+        edit="{\"TargetFile\":\"$file\",\"TargetContent\":\"$(json_escape "$(head -n 1 "$target")")\",\"ReplacementContent\":\"# 短い見出し\",\"StartLine\":1,\"EndLine\":1,\"AllowMultiple\":false}"
+        ;;
+    esac
+    tool 3 ACTIVE "$read_tool" "$read_args"
+    tool 3 DONE "$read_tool" "$read_args"
+    tool 4 ACTIVE "$edit_tool" "$edit"
     # 先頭の見出しを短くする（見出しで始まらなければ先頭に足す）
     edited="$(awk 'NR == 1 && /^# / { print "# 短い見出し"; next } NR == 1 { print "# 短い見出し"; print "" } { print }' "$target")"
     printf '%s\n' "$edited" > "$target"
-    tool 4 DONE replace_file_content "$edit"
+    tool 4 DONE "$edit_tool" "$edit"
   fi
   reply="偽の agy が先頭の見出しを短くしました。"
   step 5 DONE agent_response ",\"text_delta\":\"${reply}\",\"usage\":{\"input_tokens\":$((chars / 2)),\"output_tokens\":40,\"thinking_tokens\":0,\"cache_read_tokens\":0,\"total_tokens\":$((chars / 2 + 40))}"
