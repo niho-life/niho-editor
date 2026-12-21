@@ -5,6 +5,7 @@
 import {
   SHELL_COMMANDS,
   type ShellAiEngine,
+  type ShellAiEngineName,
   type ShellAiEnvelope,
   type ShellAiTurn,
   type ShellAiTurnRequest,
@@ -70,6 +71,13 @@ export type ShellBridge = {
   /** CLI の AI を 1 回動かす。進みは `onEvent`、最後のイベントと本文の差分は結果に。止めるのは `aiStop(turnId)`。 */
   aiTurn: (turnId: string, request: ShellAiTurnRequest, onEvent: (envelope: ShellAiEnvelope) => void) => Promise<ShellAiTurn>;
   aiStop: (turnId: string) => Promise<boolean>;
+  /**
+   * Claude Code・Codex CLI の公式のログインを始め（CLI がブラウザを開き、本人がそこでログインする）、終わったら確かめ直した
+   * その engine の状態を返す（最長 10 分）。失敗は `ShellAiLoginErrorCode`。殻が `features.cliLogin` を持つときだけ呼ぶ。
+   */
+  aiLogin: (engine: ShellAiEngineName) => Promise<ShellAiEngine>;
+  /** ログインをやめる（`aiLogin` は `shell_ai_login_cancelled` で終わる。ただし行き違いで成功していれば成功）。ログインの最中でなければ false。 */
+  aiLoginCancel: () => Promise<boolean>;
   geminiAudioBegin: (jobId: string, partIndex: number, bytes: number, contentType: string, sha256: string) => Promise<ShellAudioStage>;
   /** 4 MiB 以下のchunkをoffset順に渡す。 */
   geminiAudioChunk: (jobId: string, partIndex: number, offset: number, chunk: Uint8Array) => Promise<number>;
@@ -145,6 +153,8 @@ export function createShellBridge(transport: ShellTransport): ShellBridge {
     aiTurn: (turnId, request, onEvent) =>
       invoke<ShellAiTurn>(SHELL_COMMANDS.aiTurn, { turnId, request, onEvent: channel(onEvent) }),
     aiStop: (turnId) => invoke<boolean>(SHELL_COMMANDS.aiStop, { turnId }),
+    aiLogin: (engine) => invoke<ShellAiEngine>(SHELL_COMMANDS.aiLogin, { engine }),
+    aiLoginCancel: () => invoke<boolean>(SHELL_COMMANDS.aiLoginCancel),
     geminiAudioBegin: (jobId, partIndex, size, contentType, sha256) =>
       invoke<ShellAudioStage>(SHELL_COMMANDS.geminiAudioBegin, { jobId, partIndex, bytes: size, contentType, sha256 }),
     geminiAudioChunk: (jobId, partIndex, offset, chunk) =>

@@ -628,6 +628,13 @@
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-effort label:has(input:focus-visible){outline:2px solid var(--ed-deep);outline-offset:1px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-engine-note{padding:2px 4px;font-size:12px;line-height:1.55;color:var(--ed-ink-mute)}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-engine>.es-ai-link{justify-self:start;margin:0 4px}
+/* 実行先の行（ラベルとログインの欄。ボタンはラベルの外に置く＝押しても radio に当たらない） */
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-engine-row{display:grid;gap:2px;min-width:0}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login,:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login-result{display:grid;gap:4px;justify-items:start;min-width:0;margin:0 8px 4px 29px;font-size:12px;line-height:1.55;color:var(--ed-ink-sub)}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login p,:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login-result{overflow-wrap:anywhere}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login .es-ai-login-command{display:block;max-width:100%;padding:3px 6px;border:1px solid var(--ed-line-2);border-radius:5px;background:var(--ed-sand);font:12px/1.5 var(--ed-font-mono);color:var(--ed-ink);overflow-wrap:anywhere;white-space:pre-wrap;user-select:all}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login-note{color:var(--ed-ink-mute)}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login-actions{display:flex;flex-wrap:wrap;gap:4px 12px;min-width:0}
 /* ===== フェーズ2：公開のシート・ログイン・公開プレビュー・設定系ページ ===== */
 
 /* スクロールする全画面（ログイン・公開プレビュー。枠の外の単独の画面） */

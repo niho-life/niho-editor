@@ -11,7 +11,7 @@ export const MAC_ENGINE_LABELS: Readonly<Record<ShellAiEngineName, string>> = {
 
 export const MAC_AI_ERROR_TEXT = {
   unavailable: "この Mac に CLI がありません。導入してから状態を読み直してください。",
-  auth: "CLI のログインが必要です。CLI でログインしてから状態を読み直してください。",
+  auth: "CLI のログインが必要です。入力欄の下の実行先を開き、表示された案内に従ってログインしてください。",
   busy: "この会話の CLI が動いています。終わってからもう一度お試しください。",
   too_large: "このページは Mac の CLI に渡せる大きさを超えています。本文を短くしてください。",
   unreadable: "このページの本文を CLI 用の文書にできません。箇条書き・引用・囲み・表の中に画像や録音があるページは、この経路では編集できません（それ以外の場所の画像は残したまま文章を直せます）。",
@@ -29,6 +29,7 @@ export const MAC_AI_ERROR_TEXT = {
   session: "CLI で前の会話の続きを見つけられませんでした。ページには反映していません。新しい会話で頼んでください。",
   failed: "CLI の依頼を終えられませんでした。ページには反映していません。",
   context: "文書ガイドなど、AI に渡す資料を読めませんでした。ページには反映していません。もう一度お試しください。",
+  login_waiting: "CLI のログインを待っています。ログインが終わってから、もう一度お試しください。ページには反映していません。",
 } as const;
 
 export type MacAiErrorCode = keyof typeof MAC_AI_ERROR_TEXT;
@@ -73,6 +74,97 @@ export function macEngineStatus(engine: ShellAiEngine): string {
 
 export function macEngineReady(engine: ShellAiEngine): boolean {
   return engine.installed && engine.authenticated && macEngineModels(engine).length > 0;
+}
+
+/**
+ * ターミナルで打つログインのコマンド（画面に出してコピーしてもらう）。殻はこの文字列を受け取らない
+ * （`aiLogin` は engine 名だけを渡し、殻が crate の決まった引数で同じログインを始める）。
+ */
+export const MAC_LOGIN_COMMAND: Readonly<Partial<Record<ShellAiEngineName, string>>> = {
+  "cli:claude-code": "claude auth login",
+  "cli:antigravity": "agy",
+};
+
+/** 実行先の行に出すログインの欄。"update" は古い殻の Codex CLI。 */
+export type MacEngineLogin = "button" | "terminal" | "update";
+
+/**
+ * ログインが必要な CLI の行に出す欄（入っていて、ログインの確認で「ログインが必要」と分かったときだけ）。
+ * Claude Code は、殻が画面からのログインを持つ（`features.cliLogin`）なら "button"、旧版の殻なら "terminal"。
+ * Codex CLI はアプリ専用の `CODEX_HOME` を使う。画面からログインできない旧版の殻では、ターミナルの `codex login` へ誘導しない。
+ * Antigravity CLI は画面から始められないので、いつも "terminal"。
+ */
+export function macEngineLogin(engine: ShellAiEngine, canLogin: boolean): MacEngineLogin | null {
+  if (!engine.installed || engine.authenticated || engine.reason !== "auth_required") return null;
+  if (!Object.hasOwn(MAC_ENGINE_LABELS, engine.engine)) return null;
+  if (engine.engine === "cli:codex") return canLogin ? "button" : "update";
+  if (engine.engine === "cli:antigravity") return "terminal";
+  return canLogin ? "button" : "terminal";
+}
+
+/** ログインの欄の文言。 */
+export const MAC_LOGIN_TEXT = {
+  button: "ブラウザでログイン",
+  cancel: "やめる",
+  codexHomeUpdate: "この Mac アプリは Codex のログイン先をアプリ専用にしているため、ターミナルでログインしても反映されません。NIHO editor の Mac アプリを更新してから、ここでログインしてください。",
+  terminal: "ターミナルで次のコマンドを実行してログインしてください。",
+  terminalGoogle: "ターミナルで次のコマンドを実行し、Google のアカウントでログインしてください。",
+  copy: "コマンドをコピー",
+  copied: "コピーしました",
+  copyFailed: "コピーできませんでした。コマンドを選んでコピーしてください。",
+  returnHint: "ログインが終わったら、この画面に戻ると自動で読み直します。",
+  cancelled: "ログインをやめました。",
+  busy: "CLI の作業やほかのログインが終わってから、もう一度お試しください。",
+  failed: "ログインを確認できませんでした。ブラウザでログインを終えてから、もう一度お試しください。",
+} as const;
+
+const MAC_LOGIN_WAITING: Readonly<Record<ShellAiEngineName, string>> = {
+  "cli:claude-code": "ブラウザで Claude にログインしてください。終わると自動でここに戻ります。",
+  "cli:codex": "ブラウザで ChatGPT にログインしてください。終わると自動でここに戻ります。",
+  "cli:antigravity": "ブラウザでログインしてください。終わると自動でここに戻ります。",
+};
+
+/** ログインを待っている間の文（ブラウザで何をすればよいか）。 */
+export function macLoginWaitingText(engine: ShellAiEngineName): string {
+  return MAC_LOGIN_WAITING[engine];
+}
+
+/** ターミナルの案内の文（コマンドの上に出す）。 */
+export function macLoginTerminalText(engine: ShellAiEngineName): string {
+  return engine === "cli:antigravity" ? MAC_LOGIN_TEXT.terminalGoogle : MAC_LOGIN_TEXT.terminal;
+}
+
+export function macLoginSuccessText(engine: ShellAiEngineName): string {
+  return `${MAC_ENGINE_LABELS[engine]} にログインしました。`;
+}
+
+/** `aiLogin` の失敗の分け方（画面の文を選ぶ）。 */
+export type MacLoginFailure = "cancelled" | "timeout" | "busy" | "failed";
+
+/** 殻の失敗の code から分ける（message は使わない）。知らない失敗・CLI が見つからないは "failed"。 */
+export function macLoginFailure(error: unknown): MacLoginFailure {
+  if (!isShellError(error)) return "failed";
+  switch (error.code) {
+    case "shell_ai_login_cancelled": return "cancelled";
+    case "shell_ai_login_timeout": return "timeout";
+    case "shell_ai_login_busy": return "busy";
+    default: return "failed";
+  }
+}
+
+export function macLoginFailureText(engine: ShellAiEngineName, failure: MacLoginFailure): string {
+  switch (failure) {
+    case "cancelled": return MAC_LOGIN_TEXT.cancelled;
+    case "timeout": {
+      if (engine === "cli:codex") return "ログインを確認できないまま時間が過ぎました。ブラウザでログインを終えてから、CLI の状態を読み直してください。";
+      const command = MAC_LOGIN_COMMAND[engine];
+      return command
+        ? `ログインを確認できないまま時間が過ぎました。ブラウザでのログインが終わらないときは、ターミナルで「${command}」を実行してください。`
+        : MAC_LOGIN_TEXT.failed;
+    }
+    case "busy": return MAC_LOGIN_TEXT.busy;
+    case "failed": return MAC_LOGIN_TEXT.failed;
+  }
 }
 
 /**

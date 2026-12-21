@@ -84,6 +84,15 @@ NIHO_DOCS_SHELL=dev    npm -C apps/docs run dev:fake    # 開発の editor（loc
     進みは channel に `{ turnId, seq, event }`、結果は `{ finalEvent, page?: { pageId, markdown }, pageRemoved, extraFiles }`。
     **サーバーへ書くのは画面**（T5 の `POST /api/pages/{id}/ai/chat/turns` の `writes`）。終わったら置き場は消す。
   - `shell_ai_stop(turnId)`：止める。
+  - `shell_ai_login(engine)`：Claude Code・Codex CLI の公式のログイン（`claude auth login`・`codex login`）を crate の決まった引数で始め、
+    終わったら確かめ直したその engine の状態（`shell_ai_engines` の 1 件と同じ形）を返す。CLI がブラウザを開き、本人がそこでログインする。
+    標準入出力はつながず、OAuth の URL・認証情報・CLI の出力は画面にも NIHO にも渡らない。画面から渡るのは engine 名だけ。
+    同時に 1 つ・最長 10 分。Antigravity CLI は `shell_ai_login_unsupported`（画面はターミナルで打つ `agy` を出す）、実行中の依頼が
+    あれば `shell_ai_login_busy`。失敗は `shell_ai_login_cancelled`・`shell_ai_login_timeout`・`shell_ai_login_failed`・
+    `shell_ai_engine_unsupported`（CLI が見つからない）の決まった code で返す（画面は code で文を選ぶ）。
+    殻が対応しているかは `shell_capabilities` の `features.cliLogin`。
+  - `shell_ai_login_cancel()`：ログインをやめる（状態の確認中なら CLI を起動せず、ブラウザ待ちなら CLI を止める。どちらも
+    `shell_ai_login_cancelled` で戻る。行き違いで成功していれば成功のまま）。ログインの最中でなければ false。
   - 安全性（設計 §13）：remote 由来の文字列で CLI の引数に載るのは**モデルの ID だけ**（`is_safe_model`：空白・制御文字なし・`-` で始まらない）。
     システムプロンプトは native が組み、画面の文字列は題名（1 行に畳む）だけ入れる。指示は標準入力。`/bin/sh` は通らない。
     Codex は唯一の writable root（`page/`）が cwd（crate の `TurnCtx::command`）なので、プロンプトの相対パスは provider ごとに組む。

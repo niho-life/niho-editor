@@ -12,8 +12,8 @@ use crate::process::{
 use crate::runtime::{build_child_command, provider_command, resolve_cli, Runtime};
 use crate::status::provider_status_with;
 use crate::types::{ClaudeUpdateResult, LocalAiError, Provider, ProviderStatus};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 const IDLE: u8 = 0;
@@ -34,6 +34,11 @@ const OUTPUT_MAX_BYTES: usize = 16 * 1024;
 /// ログイン待ちの `auth login` / `login`（自分のプロセスグループの先頭）の pid。0 は無し。アプリを閉じたときに止める
 /// ための共有状態で、`Child` は起動した関数の中にしか無く、アプリの終了とともに時間上限の監視も失われるため。
 static RUNNING_AUTH_PID: AtomicU32 = AtomicU32::new(0);
+
+/// 画面の「やめる」（[`cancel_auth`]）の印。ログインの排他を取った直後に消し（[`start_auth_with`]）、CLI を起動する前・
+/// pid を登録した直後・子が終わったときに読んで `auth_cancelled` で返す（止めた結果の終了コードや時間切れを、失敗として
+/// 見せない）。
+static AUTH_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum MaintenanceKind {
@@ -94,7 +99,11 @@ fn acquire_at(state: &AtomicU8, kind: MaintenanceKind) -> Result<MaintenanceRegi
 /// 更新・ログイン・インストールの排他を取る。登録した後で実行中の工程を確かめる（工程の側は登録の前後でここを確かめる）
 /// ので、同時開始はどちらの順でも成立しない。
 fn acquire(kind: MaintenanceKind) -> Result<MaintenanceRegistration<'static>, LocalAiError> {
-  let registration = acquire_at(&MAINTENANCE_STATE, kind)?;
+  acquire_in(&MAINTENANCE_STATE, kind)
+}
+
+fn acquire_in(state: &AtomicU8, kind: MaintenanceKind) -> Result<MaintenanceRegistration<'_>, LocalAiError> {
+  let registration = acquire_at(state, kind)?;
   if has_running_turns() {
     return Err(LocalAiError::new(
       "turn_running",
@@ -141,6 +150,80 @@ pub(crate) fn shutdown_running_auth() {
   signal_process_group(pid, libc::SIGKILL);
 }
 
+/// 画面の「やめる」。ログインの最中（状態の確認中・ブラウザでのログイン待ち・確かめ直し）なら印を立てて true を返し、
+/// CLI がもう起動していればプロセスグループごと止める（SIGTERM → 200ms → SIGKILL）。ログインの最中でなければ false。
+/// 状態の確認中なら CLI は起動しない（[`start_auth_with`] が起動の前に印を見る）。pid の登録は外さない（`run_auth_at` が
+/// 戻るときに外す）。
+pub fn cancel_auth() -> bool {
+  cancel_auth_at(&MAINTENANCE_STATE)
+}
+
+fn cancel_auth_at(state: &AtomicU8) -> bool {
+  if state.load(Ordering::SeqCst) != AUTH {
+    return false;
+  }
+  // 先に印を立ててから止める（子の終わりを見た `run_auth_at` が、必ず中断として読む）
+  AUTH_CANCELLED.store(true, Ordering::SeqCst);
+  let pid = RUNNING_AUTH_PID.load(Ordering::SeqCst);
+  if pid != 0 {
+    signal_process_group(pid, libc::SIGTERM);
+    std::thread::sleep(Duration::from_millis(200));
+    // 待つ間に回収され登録が外れたら、グループはもう `run_auth_at` が片付けている
+    if RUNNING_AUTH_PID.load(Ordering::SeqCst) == pid {
+      signal_process_group(pid, libc::SIGKILL);
+    }
+  }
+  true
+}
+
+/// ログインの排他を取り、前の回の「やめる」の印を消す。排他を取った後に消すので、ほかのログインの印は消さない
+/// （前の回が終わった後に届いた「やめる」は、ここで消える）。
+fn acquire_auth_in(state: &AtomicU8) -> Result<MaintenanceRegistration<'_>, LocalAiError> {
+  let registration = acquire_in(state, MaintenanceKind::Auth)?;
+  AUTH_CANCELLED.store(false, Ordering::SeqCst);
+  Ok(registration)
+}
+
+/// [`cancel_auth`] の印が立っていたら、それを消して `auth_cancelled` を返す。
+fn take_cancelled(provider: Provider) -> Option<LocalAiError> {
+  AUTH_CANCELLED.swap(false, Ordering::SeqCst).then(|| {
+    LocalAiError::new(
+      "auth_cancelled",
+      format!("{} のログインをやめました。", provider.label()),
+    )
+  })
+}
+
+/// CLI を起動する前に「やめる」を見る（状態の確認の間に届いた「やめる」は、止める CLI がまだ無いので印だけが立っている）。
+fn run_auth_unless_cancelled(
+  command: Command,
+  provider: Provider,
+  time_limit: Duration,
+  kill_grace: Duration,
+) -> Result<ExitStatus, LocalAiError> {
+  if let Some(cancelled) = take_cancelled(provider) {
+    return Err(cancelled);
+  }
+  run_auth_at(command, provider, time_limit, kill_grace)
+}
+
+/// ログインの子をプロセスグループごと止めて回収する（SIGTERM → `kill_grace` → SIGKILL）。残った子孫も止める。
+fn stop_auth_child(child: &mut Child, pid: u32, kill_grace: Duration) {
+  signal_process_group(pid, libc::SIGTERM);
+  let kill_deadline = Instant::now() + kill_grace;
+  while Instant::now() < kill_deadline {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+      kill_leftover_group(pid);
+      return;
+    }
+    std::thread::sleep(Duration::from_millis(50));
+  }
+  signal_process_group(pid, libc::SIGKILL);
+  let _ = child.kill();
+  let _ = child.wait();
+  kill_leftover_group(pid);
+}
+
 fn login_args(provider: Provider) -> &'static [&'static str] {
   match provider {
     Provider::ClaudeCode => &["auth", "login"],
@@ -184,29 +267,28 @@ fn run_auth_at(
   let pid = child.id();
   // 戻る（正常・時間切れ・失敗）どの経路でも登録を外す。アプリ終了時はこの pid のグループを止める。
   let _running = RunningAuthRegistration::register(pid);
+  // 起動から登録までの間に届いた「やめる」は、pid が 0 だったので CLI を止めていない。ここで止める
+  if let Some(cancelled) = take_cancelled(provider) {
+    stop_auth_child(&mut child, pid, kill_grace);
+    return Err(cancelled);
+  }
   let deadline = Instant::now() + time_limit;
   loop {
     match child.try_wait() {
       Ok(Some(status)) => {
         kill_leftover_group(pid);
-        return Ok(status);
+        // 印は必ず消す。ただし成功して終わっていれば、「やめる」が行き違っただけでログインはできている
+        match take_cancelled(provider) {
+          Some(cancelled) if !status.success() => return Err(cancelled),
+          _ => return Ok(status),
+        }
       }
       Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
       Ok(None) => {
-        signal_process_group(pid, libc::SIGTERM);
-        let kill_deadline = Instant::now() + kill_grace;
-        while Instant::now() < kill_deadline {
-          if matches!(child.try_wait(), Ok(Some(_))) {
-            kill_leftover_group(pid);
-            return Err(LocalAiError::new("auth_timeout", auth_timeout_message(provider)));
-          }
-          std::thread::sleep(Duration::from_millis(50));
-        }
-        signal_process_group(pid, libc::SIGKILL);
-        let _ = child.kill();
-        let _ = child.wait();
-        kill_leftover_group(pid);
-        return Err(LocalAiError::new("auth_timeout", auth_timeout_message(provider)));
+        stop_auth_child(&mut child, pid, kill_grace);
+        return Err(
+          take_cancelled(provider).unwrap_or_else(|| LocalAiError::new("auth_timeout", auth_timeout_message(provider))),
+        );
       }
       Err(error) => {
         signal_process_group(pid, libc::SIGKILL);
@@ -239,7 +321,7 @@ pub fn start_auth_with(runtime: &Runtime, provider: Provider) -> Result<Provider
       "Antigravity CLI のログインは、ターミナルで agy を起動して行ってください（初回は Google のアカウントでログインします）。",
     ));
   }
-  let _registration = acquire(MaintenanceKind::Auth)?;
+  let _registration = acquire_auth_in(&MAINTENANCE_STATE)?;
   let Some(cli) = resolve_cli(runtime, provider) else {
     return Err(cli_not_found(provider));
   };
@@ -249,7 +331,7 @@ pub fn start_auth_with(runtime: &Runtime, provider: Provider) -> Result<Provider
   }
   let label = provider.label();
   if !before.authenticated {
-    let status = run_auth_at(
+    let status = run_auth_unless_cancelled(
       auth_command(runtime, provider, &cli),
       provider,
       AUTH_TIME_LIMIT,
@@ -575,6 +657,139 @@ mod tests {
       "stopped promptly, not after the wall-clock limit"
     );
     assert_eq!(RUNNING_AUTH_PID.load(Ordering::SeqCst), 0);
+    let _ = fs::remove_dir_all(cli.parent().unwrap());
+  }
+
+  /// ログインの最中（`acquire_at` で AUTH を取った手元の状態）。グローバルの排他は使わない（並行する工程のテストを止めない）。
+  fn auth_state() -> AtomicU8 {
+    AtomicU8::new(AUTH)
+  }
+
+  fn wait_for_registration(started: Instant) {
+    while RUNNING_AUTH_PID.load(Ordering::SeqCst) == 0 {
+      assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "login process was not registered"
+      );
+      std::thread::sleep(Duration::from_millis(20));
+    }
+  }
+
+  #[test]
+  fn cancel_stops_a_login_that_is_still_waiting_and_reports_it_as_cancelled() {
+    let _lock = auth_test_lock();
+    // 画面の「やめる」で、ログイン待ちのプロセスグループを止め、失敗ではなく中断として返す。
+    let state = auth_state();
+    let cli = fake_cli("claude", "sleep 30");
+    let command = auth_command(&runtime(), Provider::ClaudeCode, &cli);
+    let runner = std::thread::spawn(move || {
+      run_auth_unless_cancelled(
+        command,
+        Provider::ClaudeCode,
+        Duration::from_secs(60),
+        Duration::from_millis(100),
+      )
+    });
+    let started = Instant::now();
+    wait_for_registration(started);
+    assert!(cancel_auth_at(&state));
+    let error = runner.join().unwrap().unwrap_err();
+    assert_eq!(error.code, "auth_cancelled");
+    assert!(
+      started.elapsed() < Duration::from_secs(10),
+      "stopped promptly, not after the wall-clock limit"
+    );
+    assert_eq!(RUNNING_AUTH_PID.load(Ordering::SeqCst), 0);
+    assert!(!AUTH_CANCELLED.load(Ordering::SeqCst), "the cancel mark is consumed");
+    let _ = fs::remove_dir_all(cli.parent().unwrap());
+  }
+
+  #[test]
+  fn cancel_outside_a_login_does_nothing() {
+    let _lock = auth_test_lock();
+    assert!(!cancel_auth_at(&AtomicU8::new(IDLE)));
+    assert!(!cancel_auth_at(&AtomicU8::new(UPDATE)));
+    assert!(!cancel_auth_at(&AtomicU8::new(INSTALL)));
+    assert!(!AUTH_CANCELLED.load(Ordering::SeqCst));
+    // 既定の状態（ログインしていない）でも同じ
+    assert!(!cancel_auth());
+    assert!(!AUTH_CANCELLED.load(Ordering::SeqCst));
+  }
+
+  #[test]
+  fn cancel_while_checking_the_status_skips_starting_the_cli() {
+    let _lock = auth_test_lock();
+    // 状態の確認中（CLI はまだ起動していない）の「やめる」は印だけ立て、CLI を起動しない。
+    let state = auth_state();
+    assert_eq!(RUNNING_AUTH_PID.load(Ordering::SeqCst), 0);
+    assert!(cancel_auth_at(&state));
+    assert!(AUTH_CANCELLED.load(Ordering::SeqCst));
+    let marker = std::env::temp_dir().join(format!("niho-auth-started-marker-{}", std::process::id()));
+    let _ = fs::remove_file(&marker);
+    let cli = fake_cli("claude", &format!("touch {:?}", marker.to_string_lossy()));
+    let error = run_auth_unless_cancelled(
+      auth_command(&runtime(), Provider::ClaudeCode, &cli),
+      Provider::ClaudeCode,
+      Duration::from_secs(2),
+      Duration::from_millis(100),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "auth_cancelled");
+    assert!(!marker.exists(), "the CLI was started after the cancel");
+    assert!(!AUTH_CANCELLED.load(Ordering::SeqCst));
+    assert_eq!(RUNNING_AUTH_PID.load(Ordering::SeqCst), 0);
+    let _ = fs::remove_dir_all(cli.parent().unwrap());
+  }
+
+  #[test]
+  fn a_cancel_that_crosses_a_successful_login_keeps_the_success() {
+    let _lock = auth_test_lock();
+    // 子が成功して終わったところへ「やめる」が行き違っても、ログインはできているので成功で返す（印は消す）。
+    let cli = fake_cli("claude", "sleep 0.5\nexit 0");
+    let command = auth_command(&runtime(), Provider::ClaudeCode, &cli);
+    let runner = std::thread::spawn(move || {
+      run_auth_unless_cancelled(
+        command,
+        Provider::ClaudeCode,
+        Duration::from_secs(10),
+        Duration::from_millis(100),
+      )
+    });
+    wait_for_registration(Instant::now());
+    // 登録の直後の確認を過ぎてから、子を止めずに印だけを立てる（止める前に子が成功して終わった場合と同じ）
+    std::thread::sleep(Duration::from_millis(150));
+    AUTH_CANCELLED.store(true, Ordering::SeqCst);
+    let status = runner.join().unwrap().unwrap();
+    assert!(status.success());
+    assert!(!AUTH_CANCELLED.load(Ordering::SeqCst), "the cancel mark is consumed");
+    let _ = fs::remove_dir_all(cli.parent().unwrap());
+  }
+
+  #[test]
+  fn a_stale_cancel_mark_is_cleared_when_the_next_login_takes_the_lock() {
+    let _lock = auth_test_lock();
+    // 前の回が終わった後に届いた「やめる」（ログインの最中だったので true が返り、印が残る）は、次のログインが排他を
+    // 取ったところで消え、次のログインを中断扱いにしない。
+    {
+      let finishing = auth_state();
+      assert!(cancel_auth_at(&finishing));
+    }
+    assert!(AUTH_CANCELLED.load(Ordering::SeqCst));
+    let state = AtomicU8::new(IDLE);
+    let registration = acquire_auth_in(&state).unwrap();
+    assert!(!AUTH_CANCELLED.load(Ordering::SeqCst));
+    assert_eq!(state.load(Ordering::SeqCst), AUTH);
+    let cli = fake_cli("claude", "exit 0");
+    let status = run_auth_unless_cancelled(
+      auth_command(&runtime(), Provider::ClaudeCode, &cli),
+      Provider::ClaudeCode,
+      Duration::from_secs(2),
+      Duration::from_millis(100),
+    )
+    .unwrap();
+    assert!(status.success());
+    drop(registration);
+    assert_eq!(state.load(Ordering::SeqCst), IDLE);
     let _ = fs::remove_dir_all(cli.parent().unwrap());
   }
 

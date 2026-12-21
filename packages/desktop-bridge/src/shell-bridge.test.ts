@@ -64,6 +64,8 @@ describe("createShellBridge", () => {
       noop,
     );
     await shell.aiStop("turn-1");
+    await shell.aiLogin("cli:codex");
+    await shell.aiLoginCancel();
     await shell.geminiAudioBegin("00000000-0000-4000-8000-000000000001", 0, 3, "audio/mp4", "a".repeat(64));
     await shell.geminiAudioChunk("00000000-0000-4000-8000-000000000001", 0, 0, new Uint8Array([1, 2, 3]));
     await shell.geminiAudioFinish("00000000-0000-4000-8000-000000000001", 0);
@@ -119,6 +121,8 @@ describe("createShellBridge", () => {
         },
       },
       { command: "shell_ai_stop", args: { turnId: "turn-1" } },
+      { command: "shell_ai_login", args: { engine: "cli:codex" } },
+      { command: "shell_ai_login_cancel", args: undefined },
       { command: "shell_gemini_audio_begin", args: { jobId: "00000000-0000-4000-8000-000000000001", partIndex: 0, bytes: 3, contentType: "audio/mp4", sha256: "a".repeat(64) } },
       { command: "shell_gemini_audio_chunk", args: { jobId: "00000000-0000-4000-8000-000000000001", partIndex: 0, offset: 0, chunk: new Uint8Array([1, 2, 3]) } },
       { command: "shell_gemini_audio_finish", args: { jobId: "00000000-0000-4000-8000-000000000001", partIndex: 0 } },

@@ -30,7 +30,9 @@ use sha2::{Digest, Sha256};
 use tauri::ipc::Channel;
 use tauri::State;
 
-use crate::contract::{Effort, Provider, ToolPolicy, TurnEvent, TurnRequest};
+use crate::contract::{
+  Effort, LlmRunner, MaintenanceError, Provider, ProviderStatus, ToolPolicy, TurnEvent, TurnRequest,
+};
 use crate::staging::{Staged, Staging};
 use crate::{AppState, CommandError, CommandResult};
 
@@ -129,10 +131,12 @@ fn fixed_rules(paths: &PromptPaths) -> String {
 
 /// engine の名前から CLI の提供元へ（CLI 以外は None）。
 pub fn provider_for_engine(engine: &str) -> Option<Provider> {
-  ENGINES
-    .iter()
-    .find(|(name, _)| *name == engine)
-    .map(|(_, provider)| *provider)
+  find_engine(engine).map(|(_, provider)| provider)
+}
+
+/// engine の名前から、表の名前と CLI の提供元へ（CLI 以外は None）。
+fn find_engine(engine: &str) -> Option<(&'static str, Provider)> {
+  ENGINES.iter().find(|(name, _)| *name == engine).copied()
 }
 
 /// CLI の `--model` の値に載る唯一の remote 由来の文字列。crate の `is_valid_model` と同じ絞り方
@@ -670,6 +674,19 @@ pub struct ShellAiEngine {
   pub resume: bool,
 }
 
+/// CLI の状態を画面の形にする（パス・版・ログインの方法は落とす）。`shell_ai_engines` とログインの結果で共用する。
+fn engine_view(engine: &str, status: ProviderStatus) -> ShellAiEngine {
+  ShellAiEngine {
+    engine: engine.to_string(),
+    installed: status.installed,
+    authenticated: status.authenticated,
+    reason: status.reason,
+    models: status.models,
+    effort: status.capabilities.effort,
+    resume: status.capabilities.resume,
+  }
+}
+
 /// CLI の AI の状態（3 つの CLI を順に確かめる。各 CLI の `--version` とログインの確認を走らせるので数秒かかる）。
 #[tauri::command]
 pub async fn shell_ai_engines(state: State<'_, AppState>) -> CommandResult<Vec<ShellAiEngine>> {
@@ -677,22 +694,101 @@ pub async fn shell_ai_engines(state: State<'_, AppState>) -> CommandResult<Vec<S
   tauri::async_runtime::spawn_blocking(move || {
     ENGINES
       .iter()
-      .map(|(engine, provider)| {
-        let status = runner.provider_status(*provider);
-        ShellAiEngine {
-          engine: engine.to_string(),
-          installed: status.installed,
-          authenticated: status.authenticated,
-          reason: status.reason,
-          models: status.models,
-          effort: status.capabilities.effort,
-          resume: status.capabilities.resume,
-        }
-      })
+      .map(|(engine, provider)| engine_view(engine, runner.provider_status(*provider)))
       .collect()
   })
   .await
   .map_err(|_| failed())
+}
+
+// ---------------------------------------------------------------------------
+// CLI のログイン（設計 §6.1・§13）
+//
+// 画面から受け取るのは engine の名前だけ。crate の `start_auth` が見つけた CLI へ決まった引数（`claude auth login`・
+// `codex login`）だけを渡し、CLI が開くブラウザで本人がログインする。標準入出力はつながないので、OAuth の URL・認証情報・
+// CLI の出力は画面にも NIHO にも渡らない。失敗は決まった code と短い固定の文で返し（画面は code で文を選ぶ）、crate の文は
+// 画面に出さない（ターミナルのコマンドは画面が engine から出す）。
+
+fn login_unsupported() -> CommandError {
+  CommandError::new(
+    "shell_ai_login_unsupported",
+    "この CLI のログインは、ターミナルで行ってください。",
+  )
+}
+
+fn login_busy() -> CommandError {
+  CommandError::new(
+    "shell_ai_login_busy",
+    "CLI の作業やほかのログインが終わってから、もう一度お試しください。",
+  )
+}
+
+fn login_cancelled() -> CommandError {
+  CommandError::new("shell_ai_login_cancelled", "ログインをやめました。")
+}
+
+fn login_timeout() -> CommandError {
+  CommandError::new("shell_ai_login_timeout", "ログインを確認できないまま時間が過ぎました。")
+}
+
+fn login_failed() -> CommandError {
+  CommandError::new("shell_ai_login_failed", "ログインを確認できませんでした。")
+}
+
+/// crate の失敗（`MaintenanceError`）を、画面のログインの決まった code に写す。
+fn login_error(error: MaintenanceError) -> CommandError {
+  match error.code.as_str() {
+    "auth_cancelled" => login_cancelled(),
+    "auth_timeout" => login_timeout(),
+    // ほかのログイン・更新・導入が進行中（crate の `acquire`）か、CLI の工程が実行中
+    "auth_in_progress" | "update_in_progress" | "install_in_progress" | "maintenance_in_progress" | "turn_running" => {
+      login_busy()
+    }
+    "cli_not_found" => engine_unsupported(),
+    _ => login_failed(),
+  }
+}
+
+/// ログインを始める前の検査（すぐ戻る）。知らない engine・agy（画面からは始められない）・実行中の依頼を断る。
+fn login_target(runner: &dyn LlmRunner, engine: &str) -> CommandResult<(&'static str, Provider)> {
+  let (name, provider) = find_engine(engine).ok_or_else(engine_unsupported)?;
+  if provider == Provider::GeminiCli {
+    return Err(login_unsupported());
+  }
+  if runner.has_running_turns() {
+    return Err(login_busy());
+  }
+  Ok((name, provider))
+}
+
+/// ログインを終わるまで待ち（最長 10 分。crate の上限）、確かめ直した状態を画面の形で返す。blocking のスレッドで呼ぶ。
+fn login_with(runner: &dyn LlmRunner, engine: &str, provider: Provider) -> CommandResult<ShellAiEngine> {
+  runner
+    .start_auth(provider)
+    .map(|status| engine_view(engine, status))
+    .map_err(login_error)
+}
+
+/// Claude Code・Codex CLI の公式のログインを始める（CLI がブラウザを開き、本人がログインする）。終わったらその engine の状態を返す。
+/// 待っている間は `shell_ai_login_cancel` で止められる。
+#[tauri::command]
+pub async fn shell_ai_login(state: State<'_, AppState>, engine: String) -> CommandResult<ShellAiEngine> {
+  let (name, provider) = login_target(&*state.runner, &engine)?;
+  let runner = state.runner.clone();
+  tauri::async_runtime::spawn_blocking(move || login_with(&*runner, name, provider))
+    .await
+    .map_err(|_| login_failed())?
+}
+
+/// ログインをやめる（状態の確認中なら CLI を起動せず、ブラウザ待ちなら CLI を止める。`shell_ai_login` は
+/// `shell_ai_login_cancelled` で戻る）。ログインの最中でなければ false。
+#[tauri::command]
+pub async fn shell_ai_login_cancel(state: State<'_, AppState>) -> CommandResult<bool> {
+  let runner = state.runner.clone();
+  // SIGTERM のあと少し待ってから SIGKILL を送るので、blocking のスレッドで呼ぶ
+  tauri::async_runtime::spawn_blocking(move || runner.cancel_auth())
+    .await
+    .map_err(|_| login_failed())
 }
 
 #[cfg(test)]
@@ -737,6 +833,168 @@ mod tests {
   fn mode(path: &std::path::Path) -> u32 {
     use std::os::unix::fs::PermissionsExt;
     fs::metadata(path).unwrap().permissions().mode() & 0o777
+  }
+
+  /// ログインの検査と結果の写しだけを見る偽の runner。
+  struct LoginRunner {
+    running: bool,
+    result: Result<ProviderStatus, MaintenanceError>,
+    calls: Mutex<Vec<Provider>>,
+  }
+
+  impl LoginRunner {
+    fn new(result: Result<ProviderStatus, MaintenanceError>) -> Self {
+      Self {
+        running: false,
+        result,
+        calls: Mutex::new(Vec::new()),
+      }
+    }
+
+    fn calls(&self) -> Vec<Provider> {
+      self.calls.lock().unwrap().clone()
+    }
+  }
+
+  impl LlmRunner for LoginRunner {
+    fn run_turn(
+      &self,
+      _request: TurnRequest,
+      _on_event: crate::contract::EventSink,
+    ) -> std::sync::Arc<dyn crate::contract::TurnHandle> {
+      unimplemented!()
+    }
+    fn provider_status(&self, _provider: Provider) -> ProviderStatus {
+      unimplemented!()
+    }
+    fn start_auth(&self, provider: Provider) -> Result<ProviderStatus, MaintenanceError> {
+      self.calls.lock().unwrap().push(provider);
+      self.result.clone()
+    }
+    fn install_claude(&self) -> Result<ProviderStatus, MaintenanceError> {
+      unimplemented!()
+    }
+    fn update_claude(&self) -> Result<crate::contract::ClaudeUpdate, MaintenanceError> {
+      unimplemented!()
+    }
+    fn has_running_turns(&self) -> bool {
+      self.running
+    }
+    fn provider_usage(&self, _provider: Provider) -> Result<crate::contract::ProviderUsage, MaintenanceError> {
+      unimplemented!()
+    }
+    fn shutdown(&self) {}
+  }
+
+  fn signed_in() -> ProviderStatus {
+    ProviderStatus {
+      installed: true,
+      authenticated: true,
+      version: Some("2.1.267 (Claude Code)".into()),
+      cli_path: Some("/opt/homebrew/bin/claude".into()),
+      login_method: Some("Claude Max account".into()),
+      reason: None,
+      missing_cli_flags: vec![],
+      capabilities: crate::contract::ProviderCapabilities {
+        resume: true,
+        effort: true,
+        ..Default::default()
+      },
+      models: vec!["sonnet".into()],
+    }
+  }
+
+  /// `shell_ai_login` と同じ順（検査 → ログイン）で呼ぶ。
+  fn login(runner: &LoginRunner, engine: &str) -> CommandResult<ShellAiEngine> {
+    let (name, provider) = login_target(runner, engine)?;
+    login_with(runner, name, provider)
+  }
+
+  #[test]
+  fn login_accepts_only_the_claude_and_codex_engines() {
+    let runner = LoginRunner::new(Ok(signed_in()));
+    for engine in ["api:anthropic", "claude", "", "cli:claude-code --help"] {
+      assert_eq!(
+        login(&runner, engine).unwrap_err().code,
+        "shell_ai_engine_unsupported",
+        "{engine}"
+      );
+    }
+    // Antigravity CLI は画面から始められない（画面はターミナルの案内を出す）
+    assert_eq!(
+      login(&runner, "cli:antigravity").unwrap_err().code,
+      "shell_ai_login_unsupported"
+    );
+    assert!(runner.calls().is_empty(), "断った engine でログインを始めない");
+    assert!(login(&runner, "cli:claude-code").is_ok());
+    assert!(login(&runner, "cli:codex").is_ok());
+    assert_eq!(runner.calls(), vec![Provider::ClaudeCode, Provider::CodexCli]);
+  }
+
+  #[test]
+  fn login_waits_for_nothing_while_a_cli_turn_is_running() {
+    let mut runner = LoginRunner::new(Ok(signed_in()));
+    runner.running = true;
+    assert_eq!(
+      login(&runner, "cli:claude-code").unwrap_err().code,
+      "shell_ai_login_busy"
+    );
+    assert!(runner.calls().is_empty());
+  }
+
+  #[test]
+  fn login_returns_the_engine_in_the_screen_shape() {
+    let runner = LoginRunner::new(Ok(signed_in()));
+    let engine = login(&runner, "cli:claude-code").unwrap();
+    assert_eq!(
+      engine,
+      ShellAiEngine {
+        engine: "cli:claude-code".to_string(),
+        installed: true,
+        authenticated: true,
+        reason: None,
+        models: vec!["sonnet".to_string()],
+        effort: true,
+        resume: true,
+      }
+    );
+    // パス・版・ログインの方法は画面に返さない
+    let wire = serde_json::to_string(&engine).unwrap();
+    assert!(!wire.contains("/opt/homebrew"), "{wire}");
+    assert!(!wire.contains("Claude Max"), "{wire}");
+    assert!(!wire.contains("2.1.267"), "{wire}");
+  }
+
+  #[test]
+  fn login_failures_become_fixed_screen_codes_without_the_crate_message() {
+    for (code, expected) in [
+      ("auth_cancelled", "shell_ai_login_cancelled"),
+      ("auth_timeout", "shell_ai_login_timeout"),
+      ("auth_in_progress", "shell_ai_login_busy"),
+      ("update_in_progress", "shell_ai_login_busy"),
+      ("install_in_progress", "shell_ai_login_busy"),
+      ("maintenance_in_progress", "shell_ai_login_busy"),
+      ("turn_running", "shell_ai_login_busy"),
+      ("cli_not_found", "shell_ai_engine_unsupported"),
+      ("auth_failed", "shell_ai_login_failed"),
+      ("auth_incomplete", "shell_ai_login_failed"),
+      ("auth_start_failed", "shell_ai_login_failed"),
+      ("auth_wait_failed", "shell_ai_login_failed"),
+      ("provider_unsupported", "shell_ai_login_failed"),
+    ] {
+      let crate_message = "crate の文（ターミナルで「claude auth login」を実行）";
+      let runner = LoginRunner::new(Err(MaintenanceError::new(code, crate_message)));
+      let error = login(&runner, "cli:claude-code").unwrap_err();
+      assert_eq!(error.code, expected, "{code}");
+      assert_ne!(error.message, crate_message, "{code}");
+      assert!(!error.message.is_empty(), "{code}");
+    }
+  }
+
+  #[test]
+  fn cancelling_without_a_waiting_login_reports_false_by_default() {
+    // 偽の runner（cancel_auth を実装しない）は既定の false
+    assert!(!LoginRunner::new(Ok(signed_in())).cancel_auth());
   }
 
   #[test]

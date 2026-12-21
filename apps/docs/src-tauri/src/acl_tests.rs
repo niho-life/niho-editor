@@ -122,6 +122,8 @@ fn shell_commands() -> BTreeSet<String> {
     "shell_ai_engines",
     "shell_ai_turn",
     "shell_ai_stop",
+    "shell_ai_login",
+    "shell_ai_login_cancel",
     "shell_gemini_audio_begin",
     "shell_gemini_audio_chunk",
     "shell_gemini_audio_finish",

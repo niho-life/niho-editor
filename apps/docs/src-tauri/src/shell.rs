@@ -104,6 +104,9 @@ pub struct ShellFeatures {
   pub cli_ai: bool,
   /// Antigravity CLI で録音を10分ずつ文字起こしする固定経路。
   pub gemini_cli_transcription: bool,
+  /// Claude Code・Codex CLI の公式のログインを画面から始め、待っているログインを止める（`shell_ai_login`・
+  /// `shell_ai_login_cancel`）。無い殻（旧版）では、画面はターミナルで打つコマンドを出す。
+  pub cli_login: bool,
 }
 
 /// 殻の自己紹介。画面はこれが返ることで「Mac の殻の中にいる」と分かる（capability が無ければ呼べず、ブラウザでは無い）。
@@ -132,6 +135,7 @@ pub fn capabilities(dev: bool) -> ShellCapabilities {
       native_audio_v2: true,
       cli_ai: true,
       gemini_cli_transcription: true,
+      cli_login: true,
     },
   }
 }
@@ -1446,7 +1450,8 @@ mod tests {
         "localTranscriptionV2": true,
         "nativeAudioV2": true,
         "cliAi": true,
-        "geminiCliTranscription": true
+        "geminiCliTranscription": true,
+        "cliLogin": true
       })
     );
     assert_eq!(json["version"], serde_json::json!(env!("CARGO_PKG_VERSION")));

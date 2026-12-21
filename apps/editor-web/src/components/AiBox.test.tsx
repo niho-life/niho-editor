@@ -1959,6 +1959,239 @@ describe("aiFailText（失敗の理由ごとの言い方）", () => {
   });
 });
 
+describe("AiPanel: 実行先の CLI のログイン", () => {
+  type Engine = { engine: "cli:claude-code" | "cli:codex" | "cli:antigravity"; installed: boolean; authenticated: boolean; reason: string | null; models: string[]; effort: boolean; resume: boolean };
+  const needsLogin = (engine: Engine["engine"]): Engine => ({ engine, installed: true, authenticated: false, reason: "auth_required", models: [], effort: true, resume: true });
+  const signedIn = (engine: Engine["engine"], models: string[] = []): Engine => ({ engine, installed: true, authenticated: true, reason: null, models, effort: true, resume: true });
+  const CODEX = signedIn("cli:codex", ["gpt-5"]);
+
+  /** 殻の偽物。`cliLogin` を省くと旧版の殻（features に無い）。 */
+  function shell(options: { engines: () => Engine[] | Promise<Engine[]>; cliLogin?: boolean; aiLogin?: (engine: string) => Promise<Engine>; aiLoginCancel?: () => Promise<boolean> }) {
+    const mock = {
+      capabilities: vi.fn(async () => ({ version: "0.1.51", dev: false, features: { recording: true, localTranscription: true, cliAi: true, ...(options.cliLogin === undefined ? {} : { cliLogin: options.cliLogin }) } })),
+      aiEngines: vi.fn(async () => options.engines()),
+      aiLogin: vi.fn(options.aiLogin ?? (async () => { throw new Error("not expected"); })),
+      aiLoginCancel: vi.fn(options.aiLoginCancel ?? (async () => false)),
+      aiTurn: vi.fn(),
+      aiStop: vi.fn(async () => true),
+    };
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {}, configurable: true });
+    nativeMock.shell = mock;
+    return mock;
+  }
+
+  const dialogButton = (label: string) => [...engineDialog()!.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent === label) ?? null;
+  const route = (value: string) => engineDialog()!.querySelector<HTMLInputElement>(`input[type="radio"][value="${value}"]`)!;
+  const statuses = () => [...engineDialog()!.querySelectorAll('[role="status"]')].map((node) => node.textContent);
+
+  async function openEngines() {
+    await until(() => enginePill()?.textContent?.includes("Codex CLI") ?? false);
+    await click(enginePill()!);
+    expect(engineDialog()).not.toBeNull();
+  }
+
+  it("ログインが必要な Claude Code は「ブラウザでログイン」から公式のログインを進め、終わったらその実行先を選ぶ", async () => {
+    const login = deferred<Engine>();
+    const mock = shell({ engines: () => [needsLogin("cli:claude-code"), CODEX], cliLogin: true, aiLogin: () => login.promise });
+    defaultServer();
+    await render();
+    await openEngines();
+    expect(engineDialog()!.textContent).toContain("ログインが必要");
+    expect(route("cli:claude-code").disabled).toBe(true);
+    // ボタンはラベルの外（押しても radio に当たらない）
+    expect(dialogButton("ブラウザでログイン")!.closest("label")).toBeNull();
+
+    await click(dialogButton("ブラウザでログイン")!);
+    expect(mock.aiLogin).toHaveBeenCalledWith("cli:claude-code");
+    // 待っている間は、何をすればよいかと「やめる」を出す。読み直しは押せない
+    expect(statuses()).toContain("ブラウザで Claude にログインしてください。終わると自動でここに戻ります。");
+    expect(dialogButton("やめる")!.disabled).toBe(false);
+    expect(dialogButton("ブラウザでログイン")).toBeNull();
+    expect(dialogButton("CLI の状態を読み直す")!.disabled).toBe(true);
+    const result = await axe.run(container!, { rules: { "color-contrast": { enabled: false } } });
+    expect(result.violations.filter((violation) => violation.impact === "serious" || violation.impact === "critical")).toEqual([]);
+
+    // 終わったら、返った状態で行を置き換え、その実行先を選ぶ（選んだものは覚える）
+    login.resolve(signedIn("cli:claude-code"));
+    await until(() => statuses().includes("Claude Code にログインしました。"));
+    expect(route("cli:claude-code").disabled).toBe(false);
+    expect(route("cli:claude-code").checked).toBe(true);
+    expect(enginePill()!.textContent).toContain("Claude Code · sonnet");
+    expect(window.localStorage.getItem("niho-editor:mac-ai-choice")).toContain("cli:claude-code");
+    expect(dialogButton("やめる")).toBeNull();
+    expect(dialogButton("CLI の状態を読み直す")!.disabled).toBe(false);
+    // 状態は返った値で置き換えた（読み直さない）
+    expect(mock.aiEngines).toHaveBeenCalledTimes(1);
+  });
+
+  it("待っている間の「やめる」でログインを止め、やめたことを行に出す", async () => {
+    let fail!: (error: unknown) => void;
+    const mock = shell({
+      engines: () => [needsLogin("cli:claude-code"), CODEX],
+      cliLogin: true,
+      aiLogin: () => new Promise<Engine>((_, reject) => { fail = reject; }),
+      aiLoginCancel: async () => {
+        fail({ code: "shell_ai_login_cancelled", message: "ログインをやめました。" });
+        return true;
+      },
+    });
+    defaultServer();
+    await render();
+    await openEngines();
+    await click(dialogButton("ブラウザでログイン")!);
+    await click(dialogButton("やめる")!);
+    expect(mock.aiLoginCancel).toHaveBeenCalledTimes(1);
+    await until(() => statuses().includes("ログインをやめました。"));
+    // もう一度始められる
+    expect(dialogButton("ブラウザでログイン")!.disabled).toBe(false);
+    expect(route("cli:codex").checked).toBe(true);
+  });
+
+  it.each([
+    ["shell_ai_login_timeout", "ターミナルで「claude auth login」を実行してください。"],
+    ["shell_ai_login_busy", "CLI の作業やほかのログインが終わってから、もう一度お試しください。"],
+    ["shell_ai_login_failed", "ログインを確認できませんでした。ブラウザでログインを終えてから、もう一度お試しください。"],
+  ])("ログインの失敗（%s）は code で選んだ文を行に出す", async (code, text) => {
+    shell({
+      engines: () => [needsLogin("cli:claude-code"), CODEX],
+      cliLogin: true,
+      aiLogin: async () => { throw { code, message: "殻の文 /Users/x" }; },
+    });
+    defaultServer();
+    await render();
+    await openEngines();
+    await click(dialogButton("ブラウザでログイン")!);
+    await until(() => statuses().some((status) => status?.includes(text) ?? false));
+    expect(engineDialog()!.textContent).not.toContain("/Users/x");
+  });
+
+  it("画面からのログインを持たない旧版の殻では、ターミナルのコマンドとコピーを出す", async () => {
+    const mock = shell({ engines: () => [needsLogin("cli:claude-code"), CODEX] });
+    const writeText = vi.fn(async (value: string) => { void value; });
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    try {
+      defaultServer();
+      await render();
+      await openEngines();
+      expect(mock.capabilities).toHaveBeenCalled();
+      expect(dialogButton("ブラウザでログイン")).toBeNull();
+      expect(engineDialog()!.textContent).toContain("ターミナルで次のコマンドを実行してログインしてください。");
+      expect(engineDialog()!.querySelector("code")!.textContent).toBe("claude auth login");
+      expect(engineDialog()!.textContent).toContain("ログインが終わったら、この画面に戻ると自動で読み直します。");
+      const result = await axe.run(container!, { rules: { "color-contrast": { enabled: false } } });
+      expect(result.violations.filter((violation) => violation.impact === "serious" || violation.impact === "critical")).toEqual([]);
+
+      await click(dialogButton("コマンドをコピー")!);
+      await until(() => dialogButton("コピーしました") !== null);
+      expect(writeText).toHaveBeenCalledWith("claude auth login");
+      // コピーできなくても、コマンドは見えている（選んでコピーしてもらう）
+      writeText.mockRejectedValueOnce(new Error("denied"));
+      await click(dialogButton("コピーしました")!);
+      await until(() => statuses().includes("コピーできませんでした。コマンドを選んでコピーしてください。"));
+      expect(mock.aiLogin).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("殻の自己紹介を読めないとき、Codex のターミナルログインを誤案内せずアプリ更新を案内する", async () => {
+    const mock = shell({ engines: () => [needsLogin("cli:codex"), signedIn("cli:claude-code")], cliLogin: true });
+    mock.capabilities.mockRejectedValue(new Error("old shell"));
+    defaultServer();
+    await render();
+    await until(() => enginePill()?.textContent?.includes("Claude Code") ?? false);
+    await click(enginePill()!);
+    expect(dialogButton("ブラウザでログイン")).toBeNull();
+    expect(engineDialog()!.textContent).toContain("Codex のログイン先をアプリ専用");
+    expect(engineDialog()!.textContent).toContain("Mac アプリを更新してから");
+    expect(engineDialog()!.textContent).not.toContain("codex login");
+    expect(engineDialog()!.querySelector("code")).toBeNull();
+  });
+
+  it("Antigravity CLI は殻がログインを持っていても、ターミナルで agy を打つ案内にする", async () => {
+    const mock = shell({ engines: () => [needsLogin("cli:antigravity"), CODEX], cliLogin: true });
+    defaultServer();
+    await render();
+    await openEngines();
+    expect(dialogButton("ブラウザでログイン")).toBeNull();
+    expect(engineDialog()!.textContent).toContain("ターミナルで次のコマンドを実行し、Google のアカウントでログインしてください。");
+    expect(engineDialog()!.querySelector("code")!.textContent).toBe("agy");
+    expect(mock.aiLogin).not.toHaveBeenCalled();
+  });
+
+  it("ログインを待っている間は、CLI の経路で送っても CLI を起動せずに知らせる（サーバー AI は送れる）", async () => {
+    const login = deferred<Engine>();
+    const mock = shell({ engines: () => [needsLogin("cli:claude-code"), CODEX], cliLogin: true, aiLogin: () => login.promise });
+    const server = defaultServer();
+    await render();
+    await openEngines();
+    await click(dialogButton("ブラウザでログイン")!);
+    expect(mock.aiLogin).toHaveBeenCalledTimes(1);
+    // 実行先は Codex CLI のまま。送ると CLI は起動しない
+    setValue("端末で直す");
+    await press("Enter");
+    await until(() => (container!.textContent ?? "").includes("CLI のログインを待っています。ログインが終わってから、もう一度お試しください。ページには反映していません。"));
+    expect(mock.aiTurn).not.toHaveBeenCalled();
+    expect(server.calls.some((call) => call.url.endsWith("/ai/chat/turns"))).toBe(false);
+    // 送れなかった依頼は入力欄に戻る
+    await until(() => field().value === "端末で直す");
+
+    // サーバー AI の経路は今までどおり送れる
+    await click(enginePill()!);
+    await click(route("server"));
+    setValue("サーバーで直す");
+    await press("Enter");
+    await until(() => server.calls.some((call) => call.url.endsWith("/ai/chat")));
+    expect(mock.aiTurn).not.toHaveBeenCalled();
+    login.resolve(signedIn("cli:claude-code"));
+  });
+
+  it("画面に戻ったら、ログインが必要な CLI があるときだけ静かに読み直す（15 秒に 1 回まで）", async () => {
+    let now = 1_000_000;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    const second = deferred<Engine[]>();
+    let reads = 0;
+    const mock = shell({
+      engines: () => {
+        reads += 1;
+        return reads === 1 ? [needsLogin("cli:claude-code"), CODEX] : second.promise;
+      },
+      cliLogin: true,
+    });
+    try {
+      defaultServer();
+      await render();
+      await until(() => enginePill()?.textContent?.includes("Codex CLI · gpt-5") ?? false);
+      expect(mock.aiEngines).toHaveBeenCalledTimes(1);
+      // 読んだばかりなので読み直さない
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(mock.aiEngines).toHaveBeenCalledTimes(1);
+
+      // 15 秒たって戻ってきた: 読み直す。読んでいる間もピルは今の実行先のまま（確認中にしない）
+      now += 16_000;
+      await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+      await until(() => mock.aiEngines.mock.calls.length === 2);
+      expect(enginePill()!.textContent).toContain("Codex CLI · gpt-5");
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(mock.aiEngines).toHaveBeenCalledTimes(2);
+      second.resolve([signedIn("cli:claude-code"), CODEX]);
+      await click(enginePill()!);
+      await until(() => !(engineDialog()?.textContent?.includes("ログインが必要") ?? true));
+      expect(route("cli:claude-code").disabled).toBe(false);
+      // 実行先は替えない（選んでいた Codex のまま）
+      expect(route("cli:codex").checked).toBe(true);
+
+      // ログインが必要な CLI が無くなったら、戻ってきても読み直さない
+      now += 16_000;
+      await act(async () => { window.dispatchEvent(new Event("focus")); });
+      expect(mock.aiEngines).toHaveBeenCalledTimes(2);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+});
+
 describe("ほかのページを探して読む道具の作業の行（#356）", () => {
   it("フォルダの一覧・ページの検索を言い、検索は件数だけを出す（検索語は持たない）", () => {
     expect(aiItemText({ kind: "tool", tool: "list_folders", page: null, ok: true })).toBe("フォルダを見ました");
