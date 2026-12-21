@@ -271,8 +271,11 @@ export type AiChatContext = {
 };
 
 /** Mac CLI の文脈（基本の 4 節と Web 検索設定。必要な依頼だけ別ページの読み取り専用参照も付く）。 */
-export async function fetchAiChatContext(pageId: string, options: { signal?: AbortSignal; includeReferences?: boolean } = {}): Promise<AiChatContext> {
-  const data = await get(pagePath(pageId, options.includeReferences ? "/ai/context?references=all" : "/ai/context"), options.signal);
+export async function fetchAiChatContext(pageId: string, options: { signal?: AbortSignal; includeReferences?: boolean; referenceTarget?: { query: string; folder: boolean } | null } = {}): Promise<AiChatContext> {
+  const contextPath = options.includeReferences
+    ? `/ai/context?references=all${options.referenceTarget ? `&referenceQuery=${encodeURIComponent(options.referenceTarget.query)}&referenceFolder=${options.referenceTarget.folder ? "1" : "0"}` : ""}`
+    : "/ai/context";
+  const data = await get(pagePath(pageId, contextPath), options.signal);
   if (!isRecord(data) || !Array.isArray(data.context)) throw new AiRequestError("failed");
   const files: AiContextFile[] = [];
   for (const item of data.context) {

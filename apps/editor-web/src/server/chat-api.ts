@@ -968,9 +968,13 @@ export function getAiChatContext(request: Request, id: string, deps: ChatApiDeps
       context: sections.map((section: ChatContextSection) => ({ name: section.name, title: section.title, markdown: section.section })),
       webSearch: settings.webSearch,
     };
-    if (new URL(request.url).searchParams.get("references") === "all") {
+    const searchParams = new URL(request.url).searchParams;
+    if (searchParams.get("references") === "all") {
+      const referenceQuery = searchParams.get("referenceQuery")?.trim() || undefined;
+      const referenceFolder = searchParams.get("referenceFolder") === "1";
+      if (referenceQuery && Array.from(referenceQuery).length > MAX_PAGE_SEARCH_QUERY_CHARS) return errorResponse("bad_request");
       const store = deps.store();
-      const references = await loadMacChatReferences(owner, id, store, chats);
+      const references = await loadMacChatReferences(owner, id, store, chats, referenceQuery, referenceFolder);
       if (!references) return errorResponse("unavailable");
       if (references.tooLarge) return jsonResponse(413, { error: "too_large" });
       body.references = { file: references.file, pages: references.pages };
@@ -991,27 +995,60 @@ async function loadMacChatReferences(
   openPageId: string,
   store: ChatPagesStore | null,
   chats: ChatConversationStore,
+  referenceQuery?: string,
+  referenceFolder = false,
 ): Promise<{ file: { name: string; title: string; markdown: string }; pages: { id: string; title: string }[]; tooLarge?: false } | { tooLarge: true } | null> {
   if (!store || !chats.pages || !chats.readable) return null;
-  const listed: ChatListedPage[] = [];
-  let offset = 0;
-  for (;;) {
-    const chunk = await chats.pages(owner, { all: true }, offset);
-    if (!chunk) return null;
-    if (chunk.total > MAX_MAC_REFERENCE_PAGES + 1) return { tooLarge: true };
-    listed.push(...chunk.pages);
-    if (chunk.nextOffset === null) break;
-    offset = chunk.nextOffset;
+  type Candidate = Pick<ChatListedPage, "id" | "title" | "kind" | "folder">;
+  const listed: Candidate[] = [];
+  if (referenceQuery && referenceFolder) {
+    if (!chats.folders) return null;
+    const normalizedQuery = referenceQuery.toLowerCase().replace(/\s+/gu, " ");
+    const availableFolders = await chats.folders(owner);
+    const exactFolders = availableFolders.filter((folder) => folder.title.toLowerCase().replace(/\s+/gu, " ") === normalizedQuery);
+    const folders = exactFolders.length > 0 ? exactFolders : availableFolders.filter((folder) => folder.title.toLowerCase().replace(/\s+/gu, " ").includes(normalizedQuery));
+    for (const folder of folders) {
+      let offset = 0;
+      for (;;) {
+        const chunk = await chats.pages(owner, { folderId: folder.id }, offset);
+        if (!chunk) return null;
+        listed.push(...chunk.pages);
+        if (chunk.nextOffset === null) break;
+        offset = chunk.nextOffset;
+      }
+    }
+  } else if (referenceQuery) {
+    if (!chats.search) return null;
+    const hits = await chats.search(owner, referenceQuery, SEARCH_LIMIT_MAX);
+    listed.push(...hits.filter((hit) => hit.kind !== "folder" && hit.kind !== "page").map((hit) => ({
+      id: hit.id,
+      title: hit.title,
+      kind: hit.kind,
+      folder: null,
+    })));
+  } else {
+    let offset = 0;
+    for (;;) {
+      const chunk = await chats.pages(owner, { all: true }, offset);
+      if (!chunk) return null;
+      if (chunk.total > MAX_MAC_REFERENCE_PAGES + 1) return { tooLarge: true };
+      listed.push(...chunk.pages);
+      if (chunk.nextOffset === null) break;
+      offset = chunk.nextOffset;
+    }
   }
+  const seen = new Set<string>();
+  const candidates = listed.filter((candidate) => {
+    if (candidate.id === openPageId || seen.has(candidate.id)) return false;
+    seen.add(candidate.id);
+    return true;
+  });
+  if (candidates.length > MAX_MAC_REFERENCE_PAGES) return { tooLarge: true };
 
   const documents: { id: string; title: string; kind: string; folder: string | null; markdown: string }[] = [];
   let chars = 0;
   const omitted: string[] = [];
-  let candidatesSeen = 0;
-  for (const candidate of listed) {
-    if (candidate.id === openPageId) continue;
-    candidatesSeen += 1;
-    if (candidatesSeen > MAX_MAC_REFERENCE_PAGES) return { tooLarge: true };
+  for (const candidate of candidates) {
     const readable = await chats.readable(owner, candidate.id);
     if (!readable) continue;
     const page = await store.getPage(owner, readable.id);

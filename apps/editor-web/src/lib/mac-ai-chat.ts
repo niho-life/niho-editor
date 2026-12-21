@@ -82,11 +82,23 @@ export function wantsMacPageReferences(instruction: string): boolean {
   const text = instruction.toLowerCase();
   const target = /(?:ページ|文書|資料|ドキュメント|page|document|folder)/iu.test(text);
   if (!target) return false;
-  const scoped = /(?:ほか|他|別|違う|全ページ|全て|すべて|全部|これまで|今まで|過去|以前|前の|フォルダ|フォルダー|other|another|previous|past|all|folder)/iu.test(text);
+  const currentOnly = /(?:この|今の|開いている|this|current).{0,8}(?:ページ|page)/iu.test(text);
+  const scoped = /(?:(?:ほか|他|別|違う)(?:の)?(?:ページ|文書|資料|ドキュメント)|(?:全|すべての|全ての|全部の|これまでの|今までの|過去の|以前の|前の)(?:ページ|文書|資料|ドキュメント)|(?:前回|以前|過去)の(?:会議|打合せ|インタビュー)?(?:記録|議事録|文書|資料)|(?:other|another|previous|past)\s+(?:pages?|documents?)|all\s+(?:my\s+)?(?:pages?|documents?)|フォルダ|フォルダー|folder)/iu.test(text);
   const readIntent = /(?:読|見|参照|参考|確認|目を通|要約|まとめ|read|look|review|summar)/iu.test(text);
   const searchIntent = /(?:探|検索|一覧|比べ|比較|調べ|search|find|list|compare)/iu.test(text);
-  const currentOnly = /(?:この|今の|開いている|this|current).{0,8}(?:ページ|page)/iu.test(text);
+  if (currentOnly && !scoped) return false;
   return (scoped && (readIntent || searchIntent)) || (searchIntent && !currentOnly);
+}
+
+/** 明示したページ名・フォルダ名（引用符で囲まれた範囲）を、サーバー側の参照範囲に渡す。 */
+export function macPageReferenceTarget(instruction: string): { query: string; folder: boolean } | null {
+  const quoted = /(?:「([^」]{1,100})」|『([^』]{1,100})』|["“]([^"”]{1,100})["”])/u.exec(instruction);
+  if (!quoted) return null;
+  const query = (quoted[1] ?? quoted[2] ?? quoted[3] ?? "").trim();
+  if (!query) return null;
+  const before = instruction.slice(Math.max(0, quoted.index - 40), quoted.index).toLowerCase();
+  const after = instruction.slice(quoted.index + quoted[0].length, quoted.index + quoted[0].length + 20).toLowerCase();
+  return { query, folder: /(?:フォルダ|フォルダー|folder)/u.test(`${before} ${after}`) };
 }
 
 /**

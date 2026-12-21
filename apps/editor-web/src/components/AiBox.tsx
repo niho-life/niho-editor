@@ -48,6 +48,7 @@ import {
   macLoginSuccessText,
   macLoginTerminalText,
   macLoginWaitingText,
+  macPageReferenceTarget,
   runMacAiTurn,
   wantsMacPageReferences,
 } from "@/lib/mac-ai-chat";
@@ -1004,8 +1005,9 @@ export function AiPanel({ pageId, context, steps, placement, onPagesChanged, onF
     editedRef.current = false;
     let contextFiles: Awaited<ReturnType<typeof fetchAiChatContext>>;
     const includeReferences = wantsMacPageReferences(macInstruction);
+    const referenceTarget = includeReferences ? macPageReferenceTarget(macInstruction) : null;
     try {
-      contextFiles = await fetchAiChatContext(target.pageId, { signal: controller.signal, includeReferences });
+      contextFiles = await fetchAiChatContext(target.pageId, { signal: controller.signal, includeReferences, referenceTarget });
     } catch (error) {
       if (controller.signal.aborted || (error instanceof AiRequestError && error.code === "aborted")) throw new MacAiError("aborted");
       if (includeReferences && error instanceof AiRequestError && error.code === "tooLarge") throw new MacAiError("references_too_large");
