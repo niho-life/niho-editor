@@ -1,6 +1,7 @@
 "use client";
 
 import "niho-ui/styles/tokens.css";
+import "niho-ui/styles/editor-tokens.css";
 import "niho-docs-ui/styles/tokens.css";
 import "niho-docs-ui/styles/shell.css";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";

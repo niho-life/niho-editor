@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import "niho-ui/styles/tokens.css";
+import "niho-ui/styles/editor-tokens.css";
 import "niho-docs-ui/styles/tokens.css";
 import "niho-docs-ui/styles/shell.css";
 import { LoginScreen } from "niho-docs-ui/shell";
