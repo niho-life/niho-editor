@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { basename, delimiter, join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -78,10 +78,11 @@ function run(args, { input = "", env = {}, bin = BIN } = {}) {
   });
 }
 
-const configPath = (file) => join(home, ".config", "niho-editor", file);
+const configPath = (kind, server = origin) => join(home, ".config", "niho-editor", `${kind}-${encodeURIComponent(server)}.json`);
+const readConfig = async (kind, server) => JSON.parse(await readFile(configPath(kind, server), "utf8"));
 async function signIn(key = newKey()) {
   await mkdir(join(home, ".config", "niho-editor"), { recursive: true });
-  await writeFile(configPath("credentials.json"), JSON.stringify({ [origin]: { token: key, expiresAt: "2027-06-21T00:00:00.000Z" } }), { mode: 0o600 });
+  await writeFile(configPath("credentials"), JSON.stringify({ token: key, expiresAt: "2027-06-21T00:00:00.000Z" }), { mode: 0o600 });
   return key;
 }
 const tool = (result) => () => ({ status: 200, json: { ok: true, result } });
@@ -113,16 +114,15 @@ describe("login", () => {
     for (const secret of [key, key.slice(4), verifier]) assert.ok(!result.all.includes(secret));
     assert.ok(requests.every((request) => !request.path.includes(verifier) && request.headers.authorization === undefined && request.headers.cookie === undefined));
     assert.equal(await mode(join(home, ".config", "niho-editor")), 0o700);
-    assert.equal(await mode(configPath("credentials.json")), 0o600);
-    assert.equal(JSON.parse(await readFile(configPath("credentials.json"), "utf8"))[origin].token, key);
-    assert.deepEqual(JSON.parse(await readFile(configPath("login-pending.json"), "utf8")), {});
-    assert.deepEqual((await readdir(join(home, ".config", "niho-editor"))).sort(), ["credentials.json", "login-pending.json"], "no temporary files are left");
+    assert.equal(await mode(configPath("credentials")), 0o600);
+    assert.equal((await readConfig("credentials")).token, key);
+    assert.deepEqual((await readdir(join(home, ".config", "niho-editor"))).sort(), [basename(configPath("credentials"))], "neither the waiting request nor a temporary file is left");
   });
 
   it("prints the same code as the approval screen (apps/editor-web/src/server/cli-code.test.ts uses the same pair)", async () => {
     // RFC 7636 Appendix B の verifier。challenge は E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM
     await mkdir(join(home, ".config", "niho-editor"), { recursive: true });
-    await writeFile(configPath("login-pending.json"), JSON.stringify({ [origin]: { verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", startedAt: Date.now() } }));
+    await writeFile(configPath("login-pending"), JSON.stringify({ verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", startedAt: Date.now() }));
     respond = () => ({ status: 202, json: { status: "pending" } });
     const result = await run(["login", "--no-open", "--wait", "0"]);
     assert.ok(result.stdout.includes("/connect/cli/E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"));
@@ -135,7 +135,7 @@ describe("login", () => {
     assert.equal(first.code, 3);
     assert.match(first.stderr, /もう一度 niho-editor login/);
     await assert.rejects(stat(join(home, "opened")));
-    assert.equal(await mode(configPath("login-pending.json")), 0o600);
+    assert.equal(await mode(configPath("login-pending")), 0o600);
     const { verifier } = requests[0].body;
     assert.ok(!first.all.includes(verifier));
 
@@ -160,7 +160,7 @@ describe("login", () => {
   it("starts over when the waiting request is older than 10 minutes", async () => {
     const old = randomBytes(32).toString("base64url");
     await mkdir(join(home, ".config", "niho-editor"), { recursive: true });
-    await writeFile(configPath("login-pending.json"), JSON.stringify({ [origin]: { verifier: old, startedAt: Date.now() - 10 * 60_000 } }));
+    await writeFile(configPath("login-pending"), JSON.stringify({ verifier: old, startedAt: Date.now() - 10 * 60_000 }));
     respond = () => ({ status: 202, json: { status: "pending" } });
     await run(["login", "--no-open", "--wait", "0"]);
     assert.notEqual(requests[0].body.verifier, old);
@@ -178,20 +178,29 @@ describe("login", () => {
     const again = await run(["login", "--no-open"]);
     assert.equal(again.code, 0, again.all);
     assert.ok(!again.all.includes(old) && !again.all.includes(key));
-    assert.equal(JSON.parse(await readFile(configPath("credentials.json"), "utf8"))[origin].token, key);
+    assert.equal((await readConfig("credentials")).token, key);
   });
 
   it("keeps the keys of other servers and never sends them", async () => {
     const other = newKey();
     await mkdir(join(home, ".config", "niho-editor"), { recursive: true });
-    await writeFile(configPath("credentials.json"), JSON.stringify({ "https://editor.example": { token: other } }));
+    await writeFile(configPath("credentials", "https://editor.example"), JSON.stringify({ token: other }));
     const key = newKey();
     respond = () => ({ status: 200, json: { token: key, expiresAt: "2027-06-21T00:00:00.000Z" } });
     assert.equal((await run(["login"])).code, 0);
     assert.ok(requests.every((request) => request.headers.authorization === undefined));
-    const stored = JSON.parse(await readFile(configPath("credentials.json"), "utf8"));
-    assert.deepEqual(Object.keys(stored).sort(), [origin, "https://editor.example"].sort());
-    assert.equal(stored["https://editor.example"].token, other);
+    assert.equal((await readConfig("credentials")).token, key);
+    assert.equal((await readConfig("credentials", "https://editor.example")).token, other);
+  });
+
+  it("keeps both keys when two servers are logged in to at the same time", async () => {
+    // 同じ偽のサーバーを、2 つの接続先として使う
+    const second = origin.replace("127.0.0.1", "localhost");
+    const keys = { [origin]: newKey(), [second]: newKey() };
+    respond = ({ headers }) => ({ status: 200, json: { token: keys[`http://${headers.host}`], expiresAt: "2027-06-21T00:00:00.000Z" } });
+    const results = await Promise.all([origin, second].map((server) => run(["login"], { env: { NIHO_EDITOR_ORIGIN: server } })));
+    for (const result of results) assert.equal(result.code, 0, result.all);
+    for (const server of [origin, second]) assert.equal((await readConfig("credentials", server)).token, keys[server]);
   });
 
   it("explains the connection limit", async () => {
@@ -220,12 +229,12 @@ describe("status・logout", () => {
     const key = await signIn();
     respond = () => "hang up";
     assert.equal((await run(["logout"])).code, 1);
-    assert.equal(JSON.parse(await readFile(configPath("credentials.json"), "utf8"))[origin].token, key, "kept: it is still valid on the server");
+    assert.equal((await readConfig("credentials")).token, key, "kept: it is still valid on the server");
     respond = () => ({ status: 204 });
     const result = await run(["logout"]);
     assert.equal(result.code, 0, result.all);
     assert.deepEqual([requests.at(-1).method, requests.at(-1).path, requests.at(-1).headers.authorization], ["DELETE", "/api/cli/connection", `Bearer ${key}`]);
-    assert.deepEqual(JSON.parse(await readFile(configPath("credentials.json"), "utf8")), {});
+    await assert.rejects(stat(configPath("credentials")), { code: "ENOENT" });
     assert.equal((await run(["logout"])).code, 0, "logging out twice is fine");
   });
 });

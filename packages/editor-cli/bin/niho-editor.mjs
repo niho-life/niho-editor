@@ -12,9 +12,9 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 const DEFAULT_ORIGIN = "https://editor.niho.life";
 const CONFIG_DIR = join(homedir(), ".config", "niho-editor");
-const CREDENTIALS_FILE = "credentials.json";
+const CREDENTIALS = "credentials";
 /** 許可を待っている間の verifier（次の `login` が続きを受け取る）。 */
-const PENDING_FILE = "login-pending.json";
+const PENDING = "login-pending";
 
 const LOGIN_WAIT_SECONDS = 90;
 const LOGIN_RESUME_MS = 10 * 60 * 1000;
@@ -97,10 +97,13 @@ function resolveOrigin(raw = process.env.NIHO_EDITOR_ORIGIN) {
   return url.origin;
 }
 
-/** 接続先ごとの値を 1 つの JSON に置く。壊れている・無いは、空と同じ。 */
-async function readStore(file) {
+/** 接続先ごとに別のファイルにする（1 つにまとめると、同時に動いた login・logout が互いの変更を消す）。 */
+const savedPath = (kind, origin) => join(CONFIG_DIR, `${kind}-${encodeURIComponent(origin)}.json`);
+
+/** 置いてある値。壊れている・無いは、空と同じ。 */
+async function readSaved(kind, origin) {
   try {
-    const value = JSON.parse(await readFile(join(CONFIG_DIR, file), "utf8"));
+    const value = JSON.parse(await readFile(savedPath(kind, origin), "utf8"));
     return typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
   } catch (error) {
     if (error?.code === "ENOENT" || error instanceof SyntaxError) return {};
@@ -108,18 +111,15 @@ async function readStore(file) {
   }
 }
 
-/** 接続先 1 つ分を入れ替える（null は消す）。本人だけが読めるファイルを隣に作ってから、置き換える。 */
-async function updateStore(file, origin, value) {
-  const all = await readStore(file);
-  if (value === null && !Object.hasOwn(all, origin)) return;
-  if (value === null) delete all[origin];
-  else all[origin] = value;
-  const path = join(CONFIG_DIR, file);
+/** 値を入れ替える（null は消す）。本人だけが読めるファイルを隣に作ってから、置き換える。 */
+async function save(kind, origin, value) {
+  const path = savedPath(kind, origin);
   const next = `${path}.${process.pid}.${randomBytes(4).toString("hex")}`;
   try {
+    if (value === null) return await rm(path, { force: true });
     await mkdir(CONFIG_DIR, { recursive: true, mode: 0o700 });
     await chmod(CONFIG_DIR, 0o700);
-    await writeFile(next, `${JSON.stringify(all, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+    await writeFile(next, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600, flag: "wx" });
     await moveFile(next, path);
   } catch (error) {
     await rm(next, { force: true }).catch(() => undefined);
@@ -128,7 +128,7 @@ async function updateStore(file, origin, value) {
 }
 
 async function savedKey(origin) {
-  const token = (await readStore(CREDENTIALS_FILE))[origin]?.token;
+  const { token } = await readSaved(CREDENTIALS, origin);
   return typeof token === "string" && KEY_PATTERN.test(token) ? token : null;
 }
 
@@ -372,13 +372,13 @@ async function login(origin, { options, rest }) {
     return;
   }
 
-  const saved = (await readStore(PENDING_FILE))[origin];
-  const age = Date.now() - Number(saved?.startedAt);
-  const resumes = typeof saved?.verifier === "string" && VERIFIER_PATTERN.test(saved.verifier) && age >= 0 && age < LOGIN_RESUME_MS;
+  const saved = await readSaved(PENDING, origin);
+  const age = Date.now() - Number(saved.startedAt);
+  const resumes = typeof saved.verifier === "string" && VERIFIER_PATTERN.test(saved.verifier) && age >= 0 && age < LOGIN_RESUME_MS;
   // 続きを受け取るときは、始めたときに付けた名前を引き継ぐ（名前が決まるのは受け取りのとき）
   const label = labelOf(options.label ?? (resumes ? saved.label : undefined));
   const verifier = resumes ? saved.verifier : randomBytes(32).toString("base64url");
-  if (!resumes || saved.label !== label) await updateStore(PENDING_FILE, origin, { verifier, label, startedAt: resumes ? saved.startedAt : Date.now() });
+  if (!resumes || saved.label !== label) await save(PENDING, origin, { verifier, label, startedAt: resumes ? saved.startedAt : Date.now() });
 
   const claim = async () => {
     const { status, json } = await send(origin, "POST", "/api/cli/login/claim", { body: { verifier, label } });
@@ -389,11 +389,11 @@ async function login(origin, { options, rest }) {
     }
     if (status === 409) throw new CliError(EXIT.failed, `接続が上限に達しています。${origin}/settings/connections で使っていないものを切断してから、もう一度実行してください。`);
     if (status !== 200 || typeof json?.token !== "string" || !KEY_PATTERN.test(json.token)) throw unexpected(status);
-    await updateStore(CREDENTIALS_FILE, origin, { token: json.token, expiresAt: json.expiresAt });
+    await save(CREDENTIALS, origin, { token: json.token, expiresAt: json.expiresAt });
     return true;
   };
   const connected = async () => {
-    await updateStore(PENDING_FILE, origin, null);
+    await save(PENDING, origin, null);
     print(`つながりました（名前: ${label}）。`);
   };
 
@@ -427,13 +427,13 @@ async function status(origin, { options, rest }) {
 
 async function logout(origin, { rest }) {
   noMore(rest, 0);
-  await updateStore(PENDING_FILE, origin, null);
+  await save(PENDING, origin, null);
   const token = await savedKey(origin);
   if (!token) return print("つながっていません。");
   // サーバーの側を切れてから、端末の鍵を消す（消してしまうと、この端末からは切れなくなる）
   const { status: code } = await send(origin, "DELETE", "/api/cli/connection", { token });
   if (code !== 204 && code !== 401) throw unexpected(code);
-  await updateStore(CREDENTIALS_FILE, origin, null);
+  await save(CREDENTIALS, origin, null);
   print("接続を切りました。");
 }
 
