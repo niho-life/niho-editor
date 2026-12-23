@@ -3,13 +3,8 @@
 set -euo pipefail
 
 top="$(git rev-parse --show-toplevel)"
-top_name="$(basename "$top")"
-if [[ "$top_name" =~ ^niho-editor-[0-9]+$ ]]; then
-  repo_root="$(dirname "$top")/niho-editor"
-else
-  repo_root="$top"
-fi
-repo_root="$(cd "$repo_root" && pwd)"
+# 座席は同じ親フォルダに並ぶ。隣に clone 本体があるとは限らない（bare リポジトリ + niho-editor-N だけの構成がある）。
+seats_dir="$(dirname "$top")"
 
 is_seat() {
   [[ "$(basename "$1")" =~ ^niho-editor-[0-9]+$ ]]
@@ -27,9 +22,16 @@ detached_unreachable_count() {
   git -C "$1" rev-list --count HEAD --not --remotes
 }
 
+# 取得先を明示する。bare リポジトリには remote.origin.fetch が無いことがあり、`git fetch origin` だけでは
+# refs/remotes/origin/* が古いまま残る。main だけでなく全 branch を取るのは、同名 branch の確認と
+# remote 未到達 commit の判定も refs/remotes/origin/* を見るため。
+fetch_origin() {
+  git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*'
+}
+
 show_status() {
   local path branch dirty unreachable label found=0
-  for path in "$(dirname "$repo_root")"/niho-editor-[0-9]*; do
+  for path in "$seats_dir"/niho-editor-[0-9]*; do
     [[ -d "$path" ]] || continue
     is_seat "$path" || continue
     git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || continue
@@ -75,7 +77,7 @@ start_topic() {
     git status -sb
     exit 1
   }
-  git fetch --quiet origin
+  fetch_origin
   if git show-ref --verify --quiet "refs/heads/$branch" ||
      git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
     echo "branch が既にあります: $branch（既存 ref は自動で上書きしません）" >&2
@@ -97,7 +99,7 @@ release_seat() {
     git status -sb
     exit 1
   }
-  git fetch --quiet origin
+  fetch_origin
   if [[ -z "$(branch_name "$path")" ]] && (( $(detached_unreachable_count "$path") > 0 )); then
     echo "detached HEAD に remote 未到達の commit があります。branch を付けて保護してください。" >&2
     exit 1

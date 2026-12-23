@@ -6,6 +6,8 @@
 
 既にある `niho-editor-N` の worktree を使います。新しい clone / worktree や `niho-docs-N` は owner が明示した場合以外は作りません。
 
+座席は同じ親フォルダに並んでいる前提です。元のリポジトリは bare（`niho-editor-repo.git`）でも通常の clone でもかまいません。どの座席からでも、並んでいる座席をまとめて確認できます。
+
 ```sh
 scripts/seat.sh status
 ```
@@ -24,7 +26,13 @@ cd ../niho-editor-1
 scripts/seat.sh start docs/editor-guide
 ```
 
-`start` は clean な seat なら topic branch があっても使えます。新しい branch を最新 `origin/main` から作り、checkout 中だった branch ref はそのまま残します。既存の同名 branch は上書きせず停止します。
+`start` は clean な seat なら topic branch があっても使えます。新しい branch を最新 `origin/main` から作り、checkout 中だった branch ref はそのまま残します。同名の branch が手元か GitHub にあれば、上書きせず停止します。
+
+`start` と `release` は、GitHub の全 branch を取得先を明示して読み直してから動きます。元のリポジトリが bare で `remote.origin.fetch` の設定が無い場合、手で打つ `git fetch origin` では `origin/main` が更新されません。手で最新にするときは取得先を付けます。
+
+```sh
+git fetch origin '+refs/heads/main:refs/remotes/origin/main'
+```
 
 未コミット差分は保護のため停止します。branch のない detached commit も、保存先の ref を付けるまで切り替えません。
 
