@@ -635,12 +635,11 @@
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login .es-ai-login-command{display:block;max-width:100%;padding:3px 6px;border:1px solid var(--ed-line-2);border-radius:5px;background:var(--ed-sand);font:12px/1.5 var(--ed-font-mono);color:var(--ed-ink);overflow-wrap:anywhere;white-space:pre-wrap;user-select:all}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login-note{color:var(--ed-ink-mute)}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-ai-login-actions{display:flex;flex-wrap:wrap;gap:4px 12px;min-width:0}
-/* ===== フェーズ2：公開のシート・ログイン・公開プレビュー・設定系ページ ===== */
+/* ===== フェーズ2：公開のシート・公開プレビュー・設定系ページ（ログインなど枠の外の画面は gate.css） ===== */
 
-/* スクロールする全画面（ログイン・公開プレビュー。枠の外の単独の画面） */
+/* スクロールする全画面（公開プレビュー。枠の外の単独の画面） */
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root.es-root--scroll{display:flex;flex-direction:column;overflow:auto}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root.es-root--scroll>.es-split,:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root.es-root--scroll>.es-pv{flex:1 0 auto}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-btn--lg{height:46px;padding:0 24px;font-size:15px}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root.es-root--scroll>.es-pv{flex:1 0 auto}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-av--md{width:36px;height:36px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-av--lg{width:48px;height:48px;font-size:16px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-av--xl{width:56px;height:56px;font-size:20px}
@@ -713,26 +712,6 @@
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-donebox h2{font-size:19px;font-weight:600;margin-top:14px;overflow-wrap:anywhere}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-donebox code{display:block;margin-top:6px;overflow-wrap:anywhere}
 
-/* ===== ログイン ===== */
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);min-height:100%}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-ph{background:linear-gradient(135deg,var(--ed-sand) 0,var(--ed-sand-2) 100%)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-r{display:flex;flex-direction:column;padding:28px 40px;min-width:0}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-box{margin:auto;width:min(100%,340px)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-lg-brand{display:flex;align-items:center;gap:10px;font-weight:600}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-lg-brand span span{color:var(--ed-ink-mute)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-lg-mark{width:30px;height:30px;border-radius:7px;display:grid;place-items:center;background:var(--ed-primary-bg);color:var(--ed-primary-ink);font-size:14px;font-weight:700}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-box h1{font-family:var(--ed-font-serif);font-weight:400;font-size:38px;margin-top:22px}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-box p{color:var(--ed-ink-sub);margin-top:8px}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-box .es-btn{width:100%;margin-top:26px}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-links{display:flex;flex-wrap:wrap;gap:6px 16px;justify-content:center;margin-top:18px;font-size:12.5px;color:var(--ed-ink-mute)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-links button{padding:4px 2px}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-links button:hover,:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-foot a:hover{color:var(--ed-ink)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-foot{font-size:12px;color:var(--ed-ink-mute);display:flex;gap:16px}
-/* CLI の接続の許可（#361）: ターミナルの番号と見比べるので、大きく・等幅で・途中で折らない */
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-box .es-danger{color:var(--ed-red)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-cli-code{margin-top:22px;padding:12px 16px;border:1px solid var(--ed-line-2);border-radius:14px;background:var(--ed-white)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-cli-code dt{font-size:12.5px;font-weight:600;color:var(--ed-ink-mute)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-cli-code dd{font:600 26px/1.4 var(--ed-font-mono);letter-spacing:.04em;white-space:nowrap;color:var(--ed-ink)}
 
 /* ===== 公開プレビュー（上のバーの切り替えは、沈めたトラック＋白いピル。緑にしない） ===== */
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-pvbar{position:sticky;top:0;z-index:21;flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-height:46px;padding:6px 18px;background:var(--ed-shell);color:var(--ed-ink);border-bottom:1px solid var(--ed-line);font-size:13px}
@@ -1191,9 +1170,6 @@
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-dst{grid-template-columns:32px minmax(0,1fr)}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-dst>i{width:32px;height:32px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-dst .es-tag-ok,:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-dst .es-tag-no{grid-column:2;margin-top:3px}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split{grid-template-columns:minmax(0,1fr)}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-ph{min-height:180px}
-:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-r{padding:24px 20px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-pvbar{padding:6px 12px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-pv--niho .es-pv-hd{padding:6px 16px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-pv--site .es-pv-hd{padding:20px 16px 12px}

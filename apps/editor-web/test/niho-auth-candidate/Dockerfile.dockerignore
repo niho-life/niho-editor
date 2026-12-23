@@ -5,6 +5,7 @@
 !apps/editor-web/src/lib/page-limits.ts
 !apps/editor-web/src/server/auth-routes.ts
 !apps/editor-web/src/server/photo-auth/index.ts
+!packages/docs-ui/src/shell/marks.ts
 **/node_modules
 **/dist
 **/.env*

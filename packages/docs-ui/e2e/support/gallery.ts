@@ -53,14 +53,14 @@ const nextFrames = (page: Page): Promise<void> =>
 
 /**
  * gallery の画面単体を、指定の幅で開き、描画が終わるまで待つ。
- * 待つのは条件だけ: 画面の root（`.es-root`）が表示される → フォントの読み込みが終わる → 描画が 2 フレーム進む。
+ * 待つのは条件だけ: 画面の root（`.es-root`。枠の外の画面は `.es-gate`）が表示される → フォントの読み込みが終わる → 描画が 2 フレーム進む。
  * 固定の待ち時間は使わない。画面の状態（シート・レール・一覧）は id に含まれる（`page:kita?rail=1` など）。
  * 幅は matchMedia で初期状態が決まるので、必ず開く前に決める。
  */
 export async function openScreen(page: Page, id: string, width: number): Promise<void> {
   await page.setViewportSize({ width, height: VIEWPORT_HEIGHT });
   await page.goto(`/#/${id}`);
-  await page.locator(".es-root").first().waitFor({ state: "visible" });
+  await page.locator(".es-root, .es-gate").first().waitFor({ state: "visible" });
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await nextFrames(page);
   await page.addStyleTag({ content: FREEZE_MOTION_CSS });

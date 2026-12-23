@@ -2,13 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import "niho-ui/styles/tokens.css";
-import "niho-ui/styles/editor-tokens.css";
-import "niho-docs-ui/styles/tokens.css";
-import "niho-docs-ui/styles/shell.css";
-import { LoginScreen } from "niho-docs-ui/shell";
+import { GateMarks, GateNote, GateScreen, LoginScreen } from "niho-docs-ui/shell";
 import type { LoginError } from "@/auth/return-to";
 import { refreshAuthSession } from "@/lib/auth-session-refresh";
+import { GateFrame } from "./GateFrame";
 
 /** 失敗の知らせ（どのアカウントだったか・何が起きたかは出さない）。 */
 const MESSAGES: Readonly<Record<LoginError, string>> = {
@@ -19,7 +16,7 @@ const MESSAGES: Readonly<Record<LoginError, string>> = {
 /**
  * ログインの画面（枠の外）。既定は `/auth/login/start`、写真だけは限定した prop で `/photo/auth/start` へ移る。
  * next はサーバーで用途ごとの safeReturnTo を通した戻り先（既定の画面なら null）。
- * 「アカウントを作る」「ヘルプ」の行き先はまだ決まっていない。
+ * recover のときは、先にログイン状態を確かめ直す（その間は「確認しています」だけを出し、だめならログインのカードに戻す）。
  */
 export type LoginStartPath = "/auth/login/start" | "/photo/auth/start";
 
@@ -69,25 +66,31 @@ export function LoginView({ next, error, startPath = "/auth/login/start", recove
     };
   }, [next, recoveryAttempt, recover, router]);
 
+  // 続けられないと分かって通常のログインへ移ったあとは、recover が外れる（同じ画面なので state は残る）。残った「確認中」を出し続けない
+  const status = recover ? recoveryStatus : null;
+  if (status === "checking") {
+    return (
+      <GateFrame>
+        <GateScreen visual={<GateMarks marks={["editor", "niho"]} moving />} bare>
+          <p role="status">ログイン状態を確認しています</p>
+        </GateScreen>
+      </GateFrame>
+    );
+  }
+  const unavailable = status === "unavailable";
   return (
-    <div data-docs-app-root="" data-docs-shared-ui="" style={{ position: "fixed", inset: 0, display: "flex", flexDirection: "column" }}>
-      {error && <p role="alert">{MESSAGES[error]}</p>}
-      {recover && recoveryStatus === "checking" && <p role="status">ログイン状態を確認しています。</p>}
-      {recover && recoveryStatus === "unavailable" && (
-        <div>
-          <p role="alert">ログイン状態を確認できませんでした。接続を確かめてもう一度お試しください。</p>
-          <button type="button" onClick={() => setRecoveryAttempt((attempt) => attempt + 1)}>もう一度確認</button>
-        </div>
-      )}
-      {(!recover || recoveryStatus !== "checking") && (
-        <div style={{ flex: 1, minHeight: 0 }}>
-          <LoginScreen
-            onLogin={() =>
-              window.location.assign(loginStartLocation(startPath, next))
-            }
-          />
-        </div>
-      )}
-    </div>
+    <GateFrame>
+      <LoginScreen
+        app={startPath === "/photo/auth/start" ? "photo" : "editor"}
+        notice={
+          <>
+            {error && <GateNote tone="danger" alert>{MESSAGES[error]}</GateNote>}
+            {unavailable && <GateNote tone="danger" alert>ログイン状態を確認できませんでした。ネットワークを確かめてください。</GateNote>}
+          </>
+        }
+        onRetry={unavailable ? () => setRecoveryAttempt((attempt) => attempt + 1) : undefined}
+        onLogin={() => window.location.assign(loginStartLocation(startPath, next))}
+      />
+    </GateFrame>
   );
 }

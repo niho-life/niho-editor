@@ -74,7 +74,7 @@ function hasOnlyKeys(value: Record<string, unknown>, allowed: readonly string[])
 // ---------------------------------------------------------------------------
 // ログインと接続
 
-/** POST /api/cli/login/approve — 本人が画面で「許可」を押した。未認証 401、別の origin 403、接続が上限・別の人が許可済みは 409。 */
+/** POST /api/cli/login/approve — 本人が画面で「許可する」を押した。未認証 401、別の origin 403、接続が上限・別の人が許可済みは 409。 */
 export function approveCliLoginRoute(request: Request, deps: CliApiDeps): Promise<Response> {
   return guarded("POST /api/cli/login/approve", async () => {
     const session = await deps.auth().getSession(request);

@@ -1,50 +1,38 @@
+import type { ReactNode } from "react";
+import { GateMarks, GateScreen, MarkPaths } from "./gate";
+import { MARKS } from "./marks";
+
 export type LoginScreenProps = {
-  /** 「NIHOでログイン」。 */
+  /** 入る先。写真（`/photo`）のログインでは、絵と見出しを写真のものにする。 */
+  app?: "editor" | "photo";
+  /** 見出しの下の知らせ（ログインできなかった・確認できなかった）。GateNote を渡す。 */
+  notice?: ReactNode;
+  /** 渡すと「もう一度確認」を主ボタンにして、ログインはその下の選択肢にする。 */
+  onRetry?: () => void;
+  /** 「NIHO アカウントで続ける」。 */
   onLogin: () => void;
-  onCreateAccount?: () => void;
-  onHelp?: () => void;
 };
 
-/**
- * ログイン（モック v6 の V.login）。左に写真の面（写真は持ち込まず、仮の面）、右に「書く」と NIHO アカウントで続けるボタン。
- * 900px 未満では面が上に出て 1 列になる。パスワードは持たない（NIHO アカウントで続ける）。
- */
-export function LoginScreen({ onLogin, onCreateAccount, onHelp }: LoginScreenProps) {
+/** ログイン（枠の外。モック editor-login-connect-v1）。パスワードは持たない（NIHO アカウントで続ける）。 */
+export function LoginScreen({ app = "editor", notice, onRetry, onLogin }: LoginScreenProps) {
   return (
-    <div className="es-root es-root--scroll" data-editor-login>
-      <div className="es-split">
-        <div className="es-split-ph" aria-hidden="true" />
-        <div className="es-split-r">
-          {/* 名前（ロゴ）も、どれかのランドマークに入れる（header = banner。main・footer と並ぶ） */}
-          <header className="es-lg-brand">
-            <span className="es-lg-mark" aria-hidden="true">
-              N
-            </span>
-            <span>
-              NIHO <span>editor</span>
-            </span>
-          </header>
-          <main className="es-split-box">
-            <h1>書く</h1>
-            <p>NIHO アカウントで続けます。</p>
-            <button type="button" className="es-btn es-btn--primary es-btn--lg" onClick={onLogin}>
-              NIHOでログイン
-            </button>
-            <div className="es-split-links">
-              <button type="button" onClick={onCreateAccount}>
-                アカウントを作る
-              </button>
-              <button type="button" onClick={onHelp}>
-                ヘルプ
-              </button>
-            </div>
-          </main>
-          <footer className="es-split-foot">
-            <span>© NIHO</span>
-            <a href="https://niho.life">niho.life</a>
-          </footer>
-        </div>
+    <GateScreen visual={<GateMarks marks={[app]} />} title={`NIHO ${app} にログイン`} foot data-editor-login>
+      {notice}
+      <div className="es-gate-acts">
+        {onRetry && (
+          <button type="button" className="es-gate-btn es-gate-btn--primary" onClick={onRetry}>
+            もう一度確認
+          </button>
+        )}
+        <button type="button" className={`es-gate-btn es-gate-btn--${onRetry ? "outline" : "primary"}`} onClick={onLogin}>
+          <span className="es-gate-btn-mark" aria-hidden="true">
+            <svg viewBox={MARKS.niho.viewBox} focusable="false">
+              <MarkPaths name="niho" />
+            </svg>
+          </span>
+          NIHO アカウントで続ける
+        </button>
       </div>
-    </div>
+    </GateScreen>
   );
 }

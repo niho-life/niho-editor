@@ -11,7 +11,7 @@ import { requireSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = { title: "Google ドキュメントへの書き出し" };
+export const metadata: Metadata = { title: "Google ドキュメントと接続" };
 
 type SearchParams = { next?: string | string[]; error?: string | string[] };
 

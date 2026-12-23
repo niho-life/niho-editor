@@ -1,6 +1,7 @@
 import "niho-ui/styles/tokens.css";
 import "niho-ui/styles/editor-tokens.css";
 import "../src/styles/shell.css";
+import "../src/styles/gate.css";
 import "./gallery.css";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -48,6 +49,7 @@ const DESTS: ShellDest[] = ["exp", "niho", "site"];
 function Body({ id, forced }: { id: string; forced: ScreenForced }) {
   const [name = "", arg = ""] = id.split(":");
   if (name === "login") return <LoginDemo />;
+  if (name === "login-photo") return <LoginDemo app="photo" />;
   if (name === "cli-connect") return <CliConnectDemo />;
   if (name === "preview") return <PreviewDemo id={arg || "kita"} />;
   if (name === "dest") return <DestDemo forced={forced} />;

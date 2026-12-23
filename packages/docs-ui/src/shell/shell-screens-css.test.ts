@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import postcss, { type AtRule, type Declaration, type Node, type Rule } from "postcss";
 import { describe, expect, it } from "vitest";
 
-/* フェーズ2（公開のシート・ログイン・公開プレビュー・設定系ページ）の shell.css の決まり。生 hex・先頭付き・緑の hex の検査は shell-css.test.ts が全体に対して行う。 */
+/* フェーズ2（公開のシート・公開プレビュー・設定系ページ）の shell.css の決まり。生 hex・先頭付き・緑の hex の検査は shell-css.test.ts が全体に対して行う。枠の外の画面は gate-css.test.ts。 */
 const css = readFileSync(new URL("../styles/shell.css", import.meta.url), "utf8");
 const root = postcss.parse(css);
 const PREFIX = ":where([data-docs-app-root]):where([data-docs-shared-ui]) ";
@@ -83,8 +83,8 @@ describe("shell.css（フェーズ2）", () => {
     expect(Number(/z-index:(\d+)/.exec(veil)?.[1])).toBeGreaterThan(46);
   });
 
-  it("モックバーのずらし（42px）は持たない。幕・ログイン・プレビュー・設定は fixed / 100vh / 100vw でなく、高さと幅は枠に従う", () => {
-    const own = rules.filter((rule) => rule.selectors.some((s) => /\.es-(veil|sheet|sh-|pv|split|page|art|secnav|sect|dst|dcard|kvs|tbl)\b/.test(s)));
+  it("モックバーのずらし（42px）は持たない。幕・プレビュー・設定は fixed / 100vh / 100vw でなく、高さと幅は枠に従う", () => {
+    const own = rules.filter((rule) => rule.selectors.some((s) => /\.es-(veil|sheet|sh-|pv|page|art|secnav|sect|dst|dcard|kvs|tbl)\b/.test(s)));
     expect(own.length).toBeGreaterThan(40);
     for (const rule of own) {
       const body = decls(rule);
@@ -98,7 +98,6 @@ describe("shell.css（フェーズ2）", () => {
     expect(mobileOf(".es-tbl thead")).toContain("clip-path:inset(50%)");
     expect(mobileOf(".es-tbl td[data-label]::before")).toContain("content:attr(data-label)");
     expect(mobileOf(".es-kvs")).toContain("grid-template-columns:minmax(0,1fr)");
-    expect(mobileOf(".es-split")).toContain("grid-template-columns:minmax(0,1fr)");
     expect(mobileOf(".es-dst")).toContain("grid-template-columns:32px minmax(0,1fr)");
   });
 
@@ -121,7 +120,7 @@ describe("shell.css（フェーズ2）", () => {
     expect(blocks).toHaveLength(1);
   });
 
-  it("ログインと公開プレビューは枠の外の単独の画面（.es-root.es-root--scroll）。縦に流れ、中でスクロールする", () => {
+  it("公開プレビューは枠の外の単独の画面（.es-root.es-root--scroll）。縦に流れ、中でスクロールする", () => {
     const body = bodyOf(".es-root.es-root--scroll");
     expect(body).toContain("overflow:auto");
     expect(body).toContain("flex-direction:column");

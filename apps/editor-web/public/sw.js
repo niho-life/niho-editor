@@ -3,7 +3,7 @@
 //  - 圏外でページを開いたとき、白画面ではなく「つながっていません」（/offline.html）を出す。
 // やらないこと: ページの HTML・/api・認証の絡む応答のキャッシュ（別のアカウントの内容を残さない・古い内容を見せない）、
 // オフライン編集（別 Issue）。GET 以外と別 origin の要求には触らない。
-const VERSION = "v1";
+const VERSION = "v2"; // offline.html を替えたら上げる（古い画面が手元に残るため）
 const SHELL_CACHE = `niho-editor-shell-${VERSION}`;
 const STATIC_CACHE = `niho-editor-static-${VERSION}`;
 const OFFLINE_URL = "/offline.html";

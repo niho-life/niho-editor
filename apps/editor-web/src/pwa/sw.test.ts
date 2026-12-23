@@ -98,15 +98,15 @@ describe("service worker: install and activate", () => {
   it("drops the caches of other versions and keeps the current ones", async () => {
     const worker = load(online);
     await worker.fire("install");
-    worker.stores.set("niho-editor-shell-v0", new Map());
+    worker.stores.set("niho-editor-shell-v1", new Map());
     worker.stores.set("some-other-cache", new Map());
     worker.stores.set("niho-photo-static-v1", new Map());
     await worker.fire("activate");
-    expect([...worker.stores.keys()].sort()).toEqual(["niho-editor-shell-v1", "niho-photo-static-v1", "some-other-cache"].sort());
-    expect(worker.stores.has("niho-editor-shell-v0")).toBe(false);
+    expect([...worker.stores.keys()].sort()).toEqual(["niho-editor-shell-v2", "niho-photo-static-v1", "some-other-cache"].sort());
+    expect(worker.stores.has("niho-editor-shell-v1")).toBe(false);
     expect(worker.stores.has("some-other-cache")).toBe(true);
     expect(worker.stores.has("niho-photo-static-v1")).toBe(true);
-    expect(worker.stores.has("niho-editor-shell-v1")).toBe(true);
+    expect(worker.stores.has("niho-editor-shell-v2")).toBe(true);
     expect(worker.self.clients.claim).toHaveBeenCalled();
   });
 });
@@ -181,7 +181,7 @@ describe("service worker: static files", () => {
   it("keeps at most 200 static files, dropping the oldest", async () => {
     const worker = load(online);
     for (let index = 0; index < 205; index += 1) await worker.fire("fetch", worker.request(`/_next/static/chunks/c-${index}.js`));
-    const entries = worker.stores.get("niho-editor-static-v1");
+    const entries = worker.stores.get("niho-editor-static-v2");
     expect(entries?.size).toBe(200);
     expect(entries?.has(`${ORIGIN}/_next/static/chunks/c-0.js`)).toBe(false);
     expect(entries?.has(`${ORIGIN}/_next/static/chunks/c-204.js`)).toBe(true);

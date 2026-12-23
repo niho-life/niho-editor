@@ -1,5 +1,8 @@
 import Link from "next/link";
+import { GateMarks, GateNote, GateScreen } from "niho-docs-ui/shell/gate";
 import type { GoogleDocsConnection } from "@/google-docs/gateway";
+import { googleDocsConnectPath } from "@/lib/google-docs-paths";
+import { GateFrame } from "./GateFrame";
 
 /**
  * Google ドキュメントへの書き出しの接続の案内（枠の外。`/google-docs/connect`）。
@@ -18,39 +21,59 @@ export function GoogleDocsConnectView(props: {
   const { connection, error, returnTo } = props;
   const query = returnTo === "/" ? "" : `?next=${encodeURIComponent(returnTo)}`;
   const connected = connection?.status === "CONNECTED";
+  // 混み合いだけは、同じ画面を開き直すと直っていることがある（ほかの理由は、開き直しても変わらない）
+  const retry = connection === null && error === "temporarily_unavailable";
+  const account = connection?.connectedEmail || "Google アカウント";
+  const back = (tone: "primary" | "outline" | "quiet") =>
+    returnTo !== "/" && <Link className={`es-gate-btn es-gate-btn--${tone}`} href={returnTo}>ページへ戻る</Link>;
   return (
-    <main>
-      <h1>Google ドキュメントへの書き出し</h1>
-      {error !== null && (
-        <p role="alert">
-          {MESSAGES[error] ?? "Google ドキュメントにつなげませんでした。しばらくしてから、もう一度お試しください。"}
-        </p>
-      )}
-      {connection === null && <p>この editor では、まだ Google ドキュメントへ書き出せません。</p>}
-      {connection !== null && !connected && (
-        <>
-          <p>
-            ページを Google ドキュメントにするには、一度だけ NIHO と Google をつなぎます。つながりは NIHO が持ち、
-            editor は書き出しを頼むだけです。
-          </p>
-          <form method="post" action={`/api/google-docs/connect${query}`}>
-            <button type="submit">接続する</button>
-          </form>
-        </>
-      )}
-      {connected && (
-        <>
-          <p>
-            {connection.connectedEmail} につながっています。ページの「…」から「Google ドキュメントへ」を選ぶと、
-            このアカウントのドライブに文書ができます。
-          </p>
-          <form method="post" action={`/api/google-docs/disconnect?redirect=1${query ? `&${query.slice(1)}` : ""}`}>
-            <button type="submit">接続をやめる</button>
-          </form>
-        </>
-      )}
-      {returnTo !== "/" && <p><Link href={returnTo}>ページへ戻る</Link></p>}
-    </main>
+    <GateFrame>
+      <GateScreen visual={<GateMarks marks={["editor", "document"]} />} title="Google ドキュメントと接続">
+        {error !== null && (
+          <GateNote tone="danger" alert>
+            {MESSAGES[error] ?? "Google ドキュメントにつなげませんでした。しばらくしてから、もう一度お試しください。"}
+          </GateNote>
+        )}
+        {connection === null && (
+          <>
+            {error === null && <p>この editor では、まだ Google ドキュメントへ書き出せません。</p>}
+            {(retry || returnTo !== "/") && (
+              <div className="es-gate-acts">
+                {retry && <a className="es-gate-btn es-gate-btn--primary" href={googleDocsConnectPath(returnTo === "/" ? null : returnTo)}>もう一度確認</a>}
+                {back(retry ? "quiet" : "outline")}
+              </div>
+            )}
+          </>
+        )}
+        {connection !== null && !connected && (
+          <>
+            <p>一度つなぐと、ページを Google ドキュメントに書き出せます。</p>
+            <div className="es-gate-acts">
+              <form method="post" action={`/api/google-docs/connect${query}`}>
+                <button className="es-gate-btn es-gate-btn--primary" type="submit">接続する</button>
+              </form>
+              {back("quiet")}
+            </div>
+          </>
+        )}
+        {connected && (
+          <>
+            <div className="es-gate-account">
+              <i aria-hidden="true">{[...account][0]}</i>
+              <span>{account}</span>
+              <em>接続中</em>
+            </div>
+            <p>ページの「…」から「Google ドキュメントへ」を選ぶと、このアカウントのドライブに文書ができます。</p>
+            <div className="es-gate-acts">
+              {back("primary")}
+              <form method="post" action={`/api/google-docs/disconnect?redirect=1${query ? `&${query.slice(1)}` : ""}`}>
+                <button className="es-gate-btn es-gate-btn--quiet es-gate-btn--danger" type="submit">接続をやめる</button>
+              </form>
+            </div>
+          </>
+        )}
+      </GateScreen>
+    </GateFrame>
   );
 }
 

@@ -79,7 +79,7 @@ function countInner(doc: Document): number {
   if (!view) return 0;
   const width = doc.documentElement.clientWidth;
   let count = 0;
-  for (const el of doc.querySelectorAll<HTMLElement>(".es-root *")) {
+  for (const el of doc.querySelectorAll<HTMLElement>(".es-root *, .es-gate *")) {
     if (el.closest("[data-hscroll]") || el.getClientRects().length === 0) continue;
     const style = view.getComputedStyle(el);
     if (style.visibility === "hidden" || el.closest("[hidden]")) continue;
@@ -115,10 +115,10 @@ async function runCheck(stage: HTMLElement, onRow: (row: OverflowRow) => void): 
     await new Promise<void>((resolve) => {
       frame.addEventListener("load", () => resolve(), { once: true });
     });
-    // 画面（.es-root）が描かれるまで待つ（描かれていないまま測ると、はみ出しが 0 に見えてしまう）
-    for (let tries = 0; tries < 50 && !frame.contentDocument?.querySelector(".es-root"); tries += 1) await settle(100);
+    // 画面（.es-root か、枠の外の .es-gate）が描かれるまで待つ（描かれていないまま測ると、はみ出しが 0 に見えてしまう）
+    for (let tries = 0; tries < 50 && !frame.contentDocument?.querySelector(".es-root, .es-gate"); tries += 1) await settle(100);
     await settle(250);
-    const rendered = Boolean(frame.contentDocument?.querySelector(".es-root"));
+    const rendered = Boolean(frame.contentDocument?.querySelector(".es-root, .es-gate"));
     const row = rendered ? measure(frame, job.id, job.width) : { id: job.id, width: job.width, scrollWidth: -1, clientWidth: -1, overflow: -1, inner: -1 };
     rows.push(row);
     onRow(row);

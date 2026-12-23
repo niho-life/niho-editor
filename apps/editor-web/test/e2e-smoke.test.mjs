@@ -1414,7 +1414,7 @@ describe("editor-web e2e (niho session boundary, next dev)", () => {
     const login = await fetch(`${base}/auth/login?next=%2Fsettings&error=unavailable`);
     assert.equal(login.status, 200);
     const html = await login.text();
-    assert.match(html, /NIHOでログイン/);
+    assert.match(html, /NIHO アカウントで続ける/);
     assert.match(html, /role="alert"[^>]*>ログインできませんでした。もう一度お試しください。/);
     assert.match(html, /<meta name="robots" content="noindex, nofollow"\/>/);
     assert.doesNotMatch(html, /data-auth-mode="stub"/);
@@ -1486,7 +1486,7 @@ describe("editor-web e2e (niho session boundary, next dev)", () => {
     const login = await fetch(`${base}/auth/login?next=%2Fsettings&error=unavailable`);
     assert.equal(login.status, 200);
     const html = await login.text();
-    assert.match(html, /NIHOでログイン/);
+    assert.match(html, /NIHO アカウントで続ける/);
     assert.match(html, /role="alert"[^>]*>ログインできませんでした。もう一度お試しください。/);
     assert.match(html, /<meta name="robots" content="noindex, nofollow"\/>/);
     assert.doesNotMatch(html, /data-auth-mode="stub"/);

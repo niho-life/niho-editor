@@ -464,8 +464,9 @@ export function createNihoAuthProvider(deps: NihoAuthDeps = {}): AuthProvider {
           target: `${nihoOrigin}${CONFIRMATION_PATH}`,
           formAction: nihoOrigin,
           fields: { attemptId: value.attemptId, state },
-          title: "NIHO 認証へ移動",
-          message: "NIHO 認証へ移動しています。",
+          title: "NIHO へ移動",
+          marks: ["editor", "niho"],
+          message: "NIHO へ移動しています",
           submitLabel: "続ける",
         });
         response.headers.append("Set-Cookie", setCookie(NIHO_PENDING_COOKIE, pending, PENDING_COOKIE_TTL_SECONDS));
@@ -496,7 +497,8 @@ export function createNihoAuthProvider(deps: NihoAuthDeps = {}): AuthProvider {
           formAction: "'self'",
           fields,
           title: "NIHO editor に戻る",
-          message: "NIHO editor に戻っています。",
+          marks: ["niho", "editor"],
+          message: "NIHO editor に戻っています",
           submitLabel: "戻る",
         });
       }
