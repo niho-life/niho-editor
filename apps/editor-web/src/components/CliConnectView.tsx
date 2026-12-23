@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import "niho-ui/styles/tokens.css";
+import "niho-ui/styles/editor-tokens.css";
 import "niho-docs-ui/styles/tokens.css";
 import "niho-docs-ui/styles/shell.css";
 import { CliConnectScreen } from "niho-docs-ui/shell";
