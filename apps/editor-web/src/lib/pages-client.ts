@@ -172,18 +172,22 @@ export async function readPageRequest(id: string): Promise<ConflictPage> {
   return page;
 }
 
+/** 外で変わったかを確かめた結果。`page` は新しい revision の中身。`title` は revision が同じときの今の題名（変わっていないことが多い）。 */
+export type PageCheck = { page: ConflictPage } | { title: string };
+
 /**
- * ページが revision から変わっていれば今の中身、同じなら null（204。本文は届かない）。開いている画面が、外（CLI の AI・
- * 別の端末）からの書き込みを確かめるのに使う。
+ * ページが revision から変わったか。開いている画面が、外（CLI の AI・別の端末・別のタブ）からの書き込みを確かめるのに使う。
+ * revision が同じなら本文は届かない。題名だけは、同じページの別のタブで変えると revision が進まないまま変わる。
  */
-export async function readPageIfChanged(id: string, revision: number): Promise<ConflictPage | null> {
+export async function checkPageRequest(id: string, revision: number): Promise<PageCheck> {
   const signal = timeoutSignal(CHECK_TIMEOUT_MS);
   const response = await fetch(`/api/pages/${encodeURIComponent(id)}?since=${revision}`, { credentials: "same-origin", cache: "no-store", ...(signal ? { signal } : {}) });
-  if (response.status === 204) return null;
   if (!response.ok) throw new PageRequestError(response.status);
-  const page = conflictPageOf(await response.json().catch(() => null));
+  const data = (await response.json().catch(() => null)) as { same?: { title?: unknown } } | null;
+  if (typeof data?.same?.title === "string") return { title: data.same.title };
+  const page = conflictPageOf(data);
   if (!page) throw new PageRequestError(500);
-  return page;
+  return { page };
 }
 
 /** 一覧の続き（cursor は前の応答の next）。行は入れ物もタブも（`view=all`。一覧は入れ物の行にして、タブを `page` で集める。#308）。 */

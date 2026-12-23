@@ -1160,7 +1160,7 @@ describe("a new page (id null)", () => {
 describe("PageEditor 外（CLI の AI など）からの書き込みの読み直し", () => {
   type Server = { title: string; blocks: unknown[]; revision: number; updatedAt: string; lang?: string; cover?: string | null; lead?: string | null };
 
-  /** revision を持つサーバー（同じなら 204、保存は baseRevision が違えば 409）。 */
+  /** revision を持つサーバー（同じなら題名だけ、保存は baseRevision が違えば 409）。 */
   function server(initial: Server) {
     const state = { page: initial, checks: 0, saves: [] as Array<Record<string, unknown>> };
     vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
@@ -1173,7 +1173,7 @@ describe("PageEditor 外（CLI の AI など）からの書き込みの読み直
       }
       state.checks += 1;
       const since = new URL(url, "http://localhost").searchParams.get("since");
-      return Number(since) === state.page.revision ? new Response(null, { status: 204 }) : json(200, { page: { id: PAGE_ID, ...state.page } });
+      return Number(since) === state.page.revision ? json(200, { same: { revision: state.page.revision, title: state.page.title } }) : json(200, { page: { id: PAGE_ID, ...state.page } });
     }));
     /** 外から書く（revision が進む）。 */
     const write = (change: Partial<Server>) => {

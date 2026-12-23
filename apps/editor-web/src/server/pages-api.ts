@@ -20,7 +20,7 @@ export type PagesStore = Pick<
   | "createPage"
   | "listPageChunk"
   | "getPage"
-  | "getPageRevision"
+  | "getPageHead"
   | "savePage"
   | "movePage"
   | "deletePage"
@@ -104,7 +104,11 @@ export function createPage(request: Request, deps: PagesApiDeps): Promise<Respon
   });
 }
 
-/** GET /api/pages/{id} — 自分のページ。それ以外は全て同じ 404。 */
+/**
+ * GET /api/pages/{id} — 自分のページ。それ以外は全て同じ 404。
+ * `?since=<revision>`（開いている画面が、外で書き換わったかを確かめる）は、revision が同じなら本文を読まずに
+ * `{ same: { revision, title } }`、違えばいつもの `{ page }`。題名は revision を進めずに変わることがある（別のタブで変えた）。
+ */
 export function getPage(request: Request, id: string, deps: PagesApiDeps): Promise<Response> {
   return guarded("GET /api/pages/[id]", async () => {
     const session = await sessionOf(request, deps);
@@ -114,9 +118,9 @@ export function getPage(request: Request, id: string, deps: PagesApiDeps): Promi
     const since = new URL(request.url).searchParams.get("since");
     if (since !== null) {
       if (!/^\d{1,15}$/.test(since)) return errorResponse("bad_request");
-      const revision = await store.getPageRevision(session.userId, id);
-      if (revision === null) return notFoundResponse();
-      if (revision === Number(since)) return noContentResponse();
+      const same = await store.getPageHead(session.userId, id);
+      if (!same) return notFoundResponse();
+      if (same.revision === Number(since)) return jsonResponse(200, { same });
     }
     const page = await store.getPage(session.userId, id);
     return page ? jsonResponse(200, { page }) : notFoundResponse();

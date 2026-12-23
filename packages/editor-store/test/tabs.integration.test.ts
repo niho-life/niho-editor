@@ -221,6 +221,8 @@ describe("pages have a holder (kind='page') and tabs (#307)", { skip: databaseUr
     assert.deepEqual([(await rowOf(a.page!)).title, (await rowOf(a2!.id)).title], ["三", "三"], "題名は入れ物と全てのタブで同じ（#308）");
     // 兄弟のタブの revision は進めない（開いているエディタと競合させない）
     assert.equal((await store.getPage(OWNER, a2!.id))?.revision, a2!.revision);
+    // 開いている別のタブの画面は、本文を読まずに新しい題名に気づける
+    assert.deepEqual(await store.getPageHead(OWNER, a2!.id), { revision: a2!.revision, title: "三" });
     // 本文だけの保存は題名に触れない
     const body = await store.savePage(OWNER, a2!.id, { blocks }, { baseRevision: a2!.revision });
     assert.equal(body?.status, "saved");

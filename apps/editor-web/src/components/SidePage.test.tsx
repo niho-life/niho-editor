@@ -124,4 +124,24 @@ describe("SidePage（右に並べたページ・読むだけ）", () => {
     expect(host!.querySelector('[aria-label="右のページの本文"]')!.textContent).toBe("AI が足した本文");
     expect(host!.querySelector('[role="alert"]')).toBeNull();
   });
+
+  it("同じページの別のタブで変えた題名（revision は同じ）も、タブへ戻ったときに新しくなる", async () => {
+    const urls: string[] = [];
+    const answers = [pageResponse("前の題名", "本文", 3), Response.json({ same: { revision: 3, title: "変えた題名" } })];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      urls.push(url);
+      return answers.shift()!;
+    }));
+    await mount();
+    const body = host!.querySelector('[aria-label="右のページの本文"]');
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 5000);
+    await act(async () => window.dispatchEvent(new Event("focus")));
+    vi.useRealTimers();
+    await flush();
+    expect(urls[1]).toMatch(/\?since=3$/);
+    expect(host!.querySelector(".es-side-tt")!.textContent).toBe("変えた題名");
+    // 本文は描き直さない（スクロールの位置を保つ）
+    expect(host!.querySelector('[aria-label="右のページの本文"]')).toBe(body);
+  });
 });

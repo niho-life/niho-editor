@@ -661,13 +661,16 @@ export class EditorStore {
     });
   }
 
-  /** 今の revision だけ（本文を読まない）。開いている画面が、外で書き換わったかを確かめる。見える範囲は getPage と同じ。 */
-  async getPageRevision(owner: OwnerId, id: string): Promise<number | null> {
+  /**
+   * 今の revision と題名だけ（本文を読まない）。開いている画面が、外で書き換わったかを確かめる。見える範囲は getPage と同じ。
+   * 題名も返すのは、同じページの別のタブで題名を変えると、revision を進めずにこのタブへも写すため（savePage）。
+   */
+  async getPageHead(owner: OwnerId, id: string): Promise<{ revision: number; title: string } | null> {
     assertOwner(owner);
     if (!isPageId(id)) return null;
     return this.#orNull(async () => {
-      const result = await this.#db.query<{ revision: number }>("SELECT revision FROM pages WHERE owner = $1 AND deleted_at IS NULL AND id = $2", [owner, id]);
-      return result.rows[0]?.revision ?? null;
+      const result = await this.#db.query<{ revision: number; title: string }>("SELECT revision, title FROM pages WHERE owner = $1 AND deleted_at IS NULL AND id = $2", [owner, id]);
+      return result.rows[0] ?? null;
     });
   }
 

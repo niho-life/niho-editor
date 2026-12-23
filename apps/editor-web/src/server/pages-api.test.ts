@@ -101,8 +101,9 @@ function memoryStore() {
       const row = visible(owner, id);
       return row ? strip(row) : null;
     },
-    async getPageRevision(owner: string, id: string): Promise<number | null> {
-      return visible(owner, id)?.revision ?? null;
+    async getPageHead(owner: string, id: string): Promise<{ revision: number; title: string } | null> {
+      const row = visible(owner, id);
+      return row ? { revision: row.revision, title: row.title } : null;
     },
     async savePage(owner: string, id: string, patch: PagePatch, options: SaveOptions): Promise<SaveResult | null> {
       const row = visible(owner, id);
@@ -315,15 +316,15 @@ describe("/api/pages", () => {
     expect(((await list.json()) as { pages: PageSummary[] }).pages.map((item) => item.id)).toEqual([page.id]);
   });
 
-  it("GET ?since= answers 204 without reading the body while the revision is the same, and the page once it moved", async () => {
+  it("GET ?since= answers with the title only, without reading the body, while the revision is the same, and the page once it moved", async () => {
     const store = memoryStore();
     const page = await store.createPage("user-a", { title: "合成" });
     const read = vi.spyOn(store, "getPage");
     const get = (query: string, owner = "user-a") => getPage(request("GET", `/api/pages/${page.id}${query}`), page.id, deps(owner, store));
 
     const same = await get("?since=1");
-    expect(same.status).toBe(204);
-    expect(await same.text()).toBe("");
+    expect(same.status).toBe(200);
+    expect(await same.json()).toEqual({ same: { revision: 1, title: "合成" } });
     expect(read).not.toHaveBeenCalled();
 
     await store.savePage("user-a", page.id, { title: "外で直した" }, { baseRevision: 1 });

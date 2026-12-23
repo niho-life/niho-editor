@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ShellSidePane } from "niho-docs-ui/shell";
 import { useAiGray } from "@/lib/ai-gray";
 import { usePageWatch, watchFailure } from "@/lib/page-watch";
-import { PageRequestError, readPageIfChanged, readPageRequest, type ConflictPage } from "@/lib/pages-client";
+import { PageRequestError, checkPageRequest, readPageRequest, type ConflictPage } from "@/lib/pages-client";
 import { ReadOnlyBody } from "./ReadOnlyBody";
 
 type SideState = { status: "loading" } | { status: "ready"; page: ConflictPage } | { status: "missing" } | { status: "error" };
@@ -62,10 +62,14 @@ export function SidePage({ id, refresh = 0, onSwap, onClose }: { id: string; ref
   usePageWatch(async () => {
     const shown = shownRef.current;
     try {
-      const page = shown === null ? await readPageRequest(id) : await readPageIfChanged(id, shown);
-      if (page === null) return "same";
-      show(page);
-      return "changed";
+      const check = shown === null ? { page: await readPageRequest(id) } : await checkPageRequest(id, shown);
+      if ("page" in check) {
+        show(check.page);
+        return "changed";
+      }
+      // 本文は同じ。同じページの別のタブで変えた題名だけが違うことがある（本文は描き直さない）
+      if (shownRef.current === shown) setState((current) => (current.status === "ready" && current.page.title !== check.title ? { ...current, page: { ...current.page, title: check.title } } : current));
+      return "same";
     } catch (error) {
       fail(error);
       return watchFailure(error);
