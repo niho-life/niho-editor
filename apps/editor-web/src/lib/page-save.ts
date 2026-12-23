@@ -83,7 +83,7 @@ export function classifySaveFailure(error: unknown): SaveFailure {
 }
 
 /** 競合の応答のページの題名・本文・言語（言語が無ければ持たない）。 */
-function contentOf(page: ConflictPage): PageContent {
+export function contentOf(page: ConflictPage): PageContent {
   return {
     title: page.title,
     blocks: page.blocks,

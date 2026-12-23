@@ -180,6 +180,7 @@ describe("PostgreSQL editor store", { skip: databaseUrl === undefined }, () => {
 
     for (const id of [theirs.id, removed.id, randomUUID(), "not-a-uuid", "00000000-0000-0000-0000-00000000000g"]) {
       assert.equal(await store.getPage(OWNER, id), null, id);
+      assert.equal(await store.getPageHead(OWNER, id), null, id);
       assert.equal(await store.savePage(OWNER, id, { title: "overwrite" }, { baseRevision: 1 }), null, id);
       assert.equal(await store.savePage(OWNER, id, { title: "overwrite" }, { baseRevision: 99 }), null, `${id} is missing, not in conflict`);
     }
