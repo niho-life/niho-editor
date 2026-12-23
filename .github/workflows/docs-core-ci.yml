@@ -263,6 +263,9 @@ jobs:
       - run: npm -C apps/docs run build
       - run: node --test scripts/ci/public-boundary-guard.test.mjs
       - run: node scripts/ci/public-boundary-guard.mjs
+      # 座席の道具（docs/panes/panes-workflow.md）。使い捨ての一時リポジトリだけで確かめる
+      - run: shellcheck scripts/seat.sh scripts/seat.test.sh
+      - run: scripts/seat.test.sh
 
   docs-mac-native:
     needs: changes
