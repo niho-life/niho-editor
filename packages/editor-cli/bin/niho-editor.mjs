@@ -401,7 +401,7 @@ async function login(origin, { options, rest }) {
   if (await claim()) return connected();
   const challenge = createHash("sha256").update(verifier).digest("base64url");
   const url = `${origin}/connect/cli/${challenge}`;
-  print("ブラウザで許可してください。", `  画面: ${url}`, `  確認番号: ${confirmationCode(challenge)}`, "画面の番号が同じなら、本人が「許可」を押します。");
+  print("ブラウザで許可してください。", `  画面: ${url}`, `  確認番号: ${confirmationCode(challenge)}`, "画面の番号が同じなら、本人が「許可する」を押します。");
   if (!options["no-open"]) openBrowser(url);
 
   const deadline = Date.now() + wait * 1000;
@@ -414,7 +414,7 @@ async function login(origin, { options, rest }) {
       if (!(error instanceof UnreachableError)) throw error;
     }
   }
-  throw new CliError(EXIT.login, "まだ許可されていません。「許可」を押してもらってから、もう一度 niho-editor login を実行すると続きから受け取ります。");
+  throw new CliError(EXIT.login, "まだ許可されていません。「許可する」を押してもらってから、もう一度 niho-editor login を実行すると続きから受け取ります。");
 }
 
 async function status(origin, { options, rest }) {

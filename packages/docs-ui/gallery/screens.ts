@@ -12,7 +12,8 @@ export type ScreenDef = {
 };
 
 export const SCREENS: ScreenDef[] = [
-  { id: "login", label: "ログイン", url: "/" },
+  { id: "login", label: "ログイン", url: "/auth/login" },
+  { id: "login-photo", label: "写真のログイン", url: "/photo/auth/login" },
   { id: "cli-connect", label: "CLI の接続を許可（#361）", url: "/connect/cli/…" },
   { id: "page:j1030", label: "日付の題名のメモ", url: "/p/…" },
   { id: "new", label: "新しいページ", url: "/p/new" },

@@ -5,6 +5,7 @@ COPY apps/editor-web/src/auth apps/editor-web/src/auth
 COPY apps/editor-web/src/server/http.ts apps/editor-web/src/server/auth-routes.ts apps/editor-web/src/server/
 COPY apps/editor-web/src/lib/page-limits.ts apps/editor-web/src/lib/page-limits.ts
 COPY apps/editor-web/src/server/photo-auth/index.ts apps/editor-web/src/server/photo-auth/index.ts
+COPY packages/docs-ui/src/shell/marks.ts packages/docs-ui/src/shell/marks.ts
 COPY apps/editor-web/test/niho-auth-candidate apps/editor-web/test/niho-auth-candidate
 WORKDIR /repo/apps/editor-web/test/niho-auth-candidate
 ARG SOURCE_COMMIT

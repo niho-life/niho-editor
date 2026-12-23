@@ -29,10 +29,16 @@ describe("shell の境界（既存の画面・Mac アプリを止めない）", 
   });
 
   it("shell の TS/TSX に色の生 hex（特に緑）を書かない", () => {
-    // brand.tsx はアプリのアイコン（apps/docs/src-tauri/icons/icon.svg のグリフ）をそのまま描くので、アイコン自身の固定色だけを例外にする
-    for (const file of shellSources.filter((name) => path.basename(name) !== "brand.tsx")) {
+    // marks.ts は絵のデータ（アプリのアイコンのグリフ・NIHO の小石など）だけを持つファイルなので、絵そのものの固定色を例外にする。描く部品（gate.tsx・brand.tsx）は例外にしない
+    for (const file of shellSources.filter((name) => path.basename(name) !== "marks.ts")) {
       expect(code(file), path.basename(file)).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
     }
+  });
+
+  it("gate.tsx は hook も、hook を使うファイルも読まない（server component からそのまま使えるように）", () => {
+    const source = code(path.join(shellDir, "gate.tsx"));
+    expect(source).not.toMatch(/\buse[A-Z]\w*\s*\(|["']use client["']/);
+    expect([...source.matchAll(/from\s*["']([^"']+)["']/g)].map((match) => match[1])).toEqual(["react", "./marks"]);
   });
 
   it("shell.css を import するのはギャラリーとテストだけ（既存のどのファイルも読まない）", () => {

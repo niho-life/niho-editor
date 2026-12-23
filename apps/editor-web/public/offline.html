@@ -6,24 +6,41 @@
     <meta name="robots" content="noindex, nofollow" />
     <title>つながっていません · NIHO editor</title>
     <style>
-      html { color-scheme: light dark; }
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; font: 16px/1.7 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif; background: #fcfbf8; color: #3b3222; }
-      main { max-width: 28rem; padding: 2rem 1.5rem; text-align: center; }
-      img { width: 72px; height: 72px; }
-      h1 { margin: 1rem 0 0.5rem; font-size: 1.25rem; }
-      p { margin: 0.5rem 0; }
-      a { color: #4b5f73; }
-      /* ダークは基本の指定より後に置く（同じ詳しさなら後ろが勝つ） */
-      @media (prefers-color-scheme: dark) { body { background: #1b1a17; color: #ece8dd; } a { color: #a6d2de; } }
+      /* 見た目は niho-docs-ui/styles/gate.css のカードと同じ（圏外で CSS を読めないので、使う分だけを写す）。
+         値は niho-ui の editor-tokens.css / tokens.css の値そのもの（gate-standalone.test.ts が照らす）。editor は明るい面だけ */
+      :root {
+        color-scheme: light;
+        --ed-shell: #fcfaf5;
+        --ed-white: #fff;
+        --ed-line-2: #e7e7e2;
+        --ed-ink: #2a2a26;
+        --ed-ink-sub: #54544d;
+        --ed-accent-ink: #56751e;
+        --ed-primary-bg: linear-gradient(140deg, #7DBA3A 0%, #63A109 100%);
+        --ed-primary-bg-hover: linear-gradient(140deg, #74B033 0%, #5C9508 100%);
+        --ed-primary-ink: #FFFFFF;
+      }
+      @font-face { font-family: "NIHO Sans"; font-weight: 100 500; src: local("Hiragino Maru Gothic ProN W4"), local("HiraMaruProN-W4"); }
+      @font-face { font-family: "NIHO Sans"; font-weight: 600 700; src: local("Hiragino Sans W6"), local("HiraginoSans-W6"); }
+      * { box-sizing: border-box; }
+      body { display: flex; min-height: 100vh; margin: 0; padding: 32px 16px; background: var(--ed-shell); color: var(--ed-ink); font: 15px/1.7 "NIHO Sans", "Hiragino Maru Gothic ProN", "Hiragino Sans", "Yu Gothic", system-ui, sans-serif; word-break: auto-phrase; }
+      main { width: min(100%, 420px); margin: auto; padding: 32px 28px 28px; border: 1px solid var(--ed-line-2); border-radius: 24px; background: var(--ed-white); box-shadow: 0 2px 12px rgba(0, 0, 0, .06); text-align: center; }
+      /* アイコンの絵は、面のまわりに余白と影を持つ。余白を外へ出して、面を 76px にそろえる */
+      img { display: block; width: 96px; height: 96px; margin: -10px auto; }
+      h1 { margin: 18px 0 0; font-size: 22px; line-height: 1.45; font-weight: 700; }
+      p { margin: 8px 0 0; color: var(--ed-ink-sub); }
+      a { display: flex; align-items: center; justify-content: center; min-height: 48px; margin-top: 24px; padding: 0 18px; border-radius: 999px; background: var(--ed-primary-bg); color: var(--ed-primary-ink); font-weight: 600; text-decoration: none; }
+      a:hover { background: var(--ed-primary-bg-hover); }
+      a:focus-visible { outline: 2px solid var(--ed-accent-ink); outline-offset: 2px; }
+      @media (max-width: 480px) { body { padding: 16px; } main { padding: 28px 20px 22px; } h1 { font-size: 21px; } }
     </style>
   </head>
   <body>
     <main>
-      <img src="/icons/icon-192.png" alt="" width="72" height="72" />
+      <img src="/icons/icon-192.png" alt="" width="96" height="96" />
       <h1>つながっていません</h1>
-      <p>ネットワークに接続できませんでした。</p>
-      <p>つながったら、もう一度開いてください。</p>
-      <p><a href="/">もう一度開く</a></p>
+      <p>ネットワークにつながったら、もう一度開いてください。</p>
+      <a href="/">もう一度開く</a>
     </main>
   </body>
 </html>

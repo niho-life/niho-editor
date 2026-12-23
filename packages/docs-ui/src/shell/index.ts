@@ -1,6 +1,6 @@
 /*
  * editor の枠（shell）の公開 export（モック v6 / #48 フェーズ1・2）。
- * props 駆動の表示部品だけ。DocsHost・fetch・保存は持たない。スタイルは niho-docs-ui/styles/shell.css（読むのは呼ぶ側）。
+ * props 駆動の表示部品だけ。DocsHost・fetch・保存は持たない。スタイルは niho-docs-ui/styles/shell.css（枠の外の画面は gate.css。読むのは呼ぶ側）。
  */
 export { EditorShell, type EditorShellProps, type ShellSettingsLink } from "./editor-shell";
 export {
@@ -104,6 +104,7 @@ export {
   type PublishSlug,
   type PublishStopProps,
 } from "./publish-sheet";
+export { GateIcon, GateMark, GateMarks, GateNote, GateResult, GateScreen, type GateScreenProps } from "./gate";
 export { LoginScreen, type LoginScreenProps } from "./login";
 export { CliConnectScreen, type CliConnectScreenProps } from "./cli-connect";
 export { PublishPreview, type PublishPreviewDest, type PublishPreviewProps } from "./preview";

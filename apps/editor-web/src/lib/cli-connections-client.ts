@@ -29,7 +29,7 @@ async function send(path: string, init: RequestInit): Promise<Result> {
   return { ok: false, status: response.status, error, message: messageOf(response.status, error) };
 }
 
-/** 本人が「許可」を押した。 */
+/** 本人が「許可する」を押した。 */
 export function approveCliLogin(challenge: string): Promise<Result> {
   return send("/api/cli/login/approve", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ challenge }) });
 }

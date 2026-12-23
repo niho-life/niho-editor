@@ -5,6 +5,10 @@ import {
   DestinationsPage,
   EditorShell,
   CliConnectScreen,
+  GateMark,
+  GateMarks,
+  GateNote,
+  GateScreen,
   LoginScreen,
   PublishPreview,
   PublishSheet,
@@ -60,44 +64,109 @@ function form(over: Partial<PublishFormProps> = {}) {
   );
 }
 
+/** 見えるボタン・リンクの文字（並びのまま）。 */
+const actions = (html: string) => [...html.matchAll(/<(button|a)\b[^>]*class="es-gate-btn[^>]*>([\s\S]*?)<\/\1>/g)].map(([, , inner]) => (inner ?? "").replace(/<[^>]*>/g, ""));
+
+describe("枠の外の画面の部品（gate）", () => {
+  it("カードは main。見出し・下のリンクは渡したときだけ。data- の属性は外側に付く", () => {
+    const html = renderToStaticMarkup(<GateScreen visual={<GateMarks marks={["editor"]} />} title="合成の見出し" foot data-synthetic="x">本文</GateScreen>);
+    expect(html).toMatch(/^<div class="es-gate" data-synthetic="x"><main class="es-gate-card"><span class="es-gate-mark es-gate-mark--lg" aria-hidden="true">/);
+    expect(html).toContain("<h1>合成の見出し</h1>本文</main><footer");
+    const bare = renderToStaticMarkup(<GateScreen visual={null} bare />);
+    expect(bare).toBe('<div class="es-gate"><main class="es-gate-card es-gate-card--bare"></main></div>');
+  });
+
+  it("2 つの絵は点でつなぎ、まとめて読み上げない。NIHO と文書だけ白いタイル", () => {
+    const html = renderToStaticMarkup(<GateMarks marks={["editor", "niho"]} moving />);
+    expect(html).toMatch(/^<div class="es-gate-marks es-gate-marks--moving" aria-hidden="true">/);
+    expect([...html.matchAll(/class="(es-gate-mark(?: [^"]*)?)"/g)].map((match) => match[1])).toEqual(["es-gate-mark", "es-gate-mark es-gate-mark--white"]);
+    expect(html).toContain('<span class="es-gate-dots"><i></i><i></i><i></i></span>');
+    expect(renderToStaticMarkup(<GateMarks marks={["terminal", "document"]} />)).toMatch(/^<div class="es-gate-marks" aria-hidden="true"><span class="es-gate-mark" [\s\S]*<span class="es-gate-mark es-gate-mark--white"/);
+  });
+
+  it("線の絵は塗らず、面の絵は絵の色で塗る（写真のファイルは使わない）", () => {
+    const html = renderToStaticMarkup(<GateMark name="terminal" />);
+    expect(html).toMatch(/fill="none" stroke="#BCD499" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/);
+    expect(html).toContain('fill="#4B5F73"');
+    expect(html).not.toMatch(/<img|url\(/);
+  });
+
+  it("知らせは、文を直接持つ要素が role=alert になる", () => {
+    expect(renderToStaticMarkup(<GateNote tone="danger" alert>合成の失敗</GateNote>)).toMatch(/<div class="es-gate-note es-gate-note--danger"><svg [\s\S]*<\/svg><span role="alert">合成の失敗<\/span><\/div>$/);
+    expect(renderToStaticMarkup(<GateNote tone="warn">合成の注意</GateNote>)).not.toContain("role=");
+  });
+});
+
 describe("CliConnectScreen（#361）", () => {
-  const screen = (patch: Partial<Parameters<typeof CliConnectScreen>[0]> = {}) => renderToStaticMarkup(<CliConnectScreen code="AB12-CD34" done={false} busy={false} error={null} onApprove={noop} {...patch} />);
+  const screen = (patch: Partial<Parameters<typeof CliConnectScreen>[0]> = {}) =>
+    renderToStaticMarkup(<CliConnectScreen code="AB12-CD34" step="ask" error={null} onApprove={noop} onDeny={noop} onBack={noop} manageHref="/settings/connections" {...patch} />);
+  const WARNING = "自分で始めた覚えがなければ、許可しないでください。";
 
-  it("shows the confirmation code, the warning, and 許可 as the only button", () => {
+  it("できること・できないこと、確認番号、注意を出し、押せるのは「許可しない」と「許可する」", () => {
     const html = screen();
-    expect(html).toContain("<dt>確認番号</dt><dd>AB12-CD34</dd>");
-    expect(html).toContain("自分で始めた覚えがなければ、許可しないでください。");
-    expect([...html.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)].map(([, name]) => name)).toEqual(["許可"]);
+    for (const text of ["AI との接続を許可</h1>", "読む・作る・直す", "削除・公開・共有はできません", "<dt>確認番号</dt><dd>AB12-CD34</dd>", "ターミナルか AI の返答の番号と同じか確認", WARNING]) expect(html).toContain(text);
+    expect(actions(html)).toEqual(["許可しない", "許可する"]);
     expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain("aria-disabled");
+    expect(unlabeledButtons(html)).toEqual([]);
   });
 
-  it("says it is done and removes the button after the approval", () => {
-    const html = screen({ done: true });
-    expect(html).toContain("許可しました。この画面は閉じて構いません。");
+  it("許可するアカウントの名前は、分かるときだけ出す", () => {
+    expect(screen({ account: "合成 花子" })).toContain("合成 花子 のアカウントで許可します");
+    expect(screen({ account: null })).not.toContain("のアカウントで許可します");
+  });
+
+  it("許可できなかったら、注意とボタンを残したまま一言を読み上げる", () => {
+    const html = screen({ error: "合成の失敗" });
+    expect(html).toContain('<span role="alert">合成の失敗</span>');
+    expect(html).toContain(WARNING);
+    expect(actions(html)).toEqual(["許可しない", "許可する"]);
+  });
+
+  it("送っている間は、どちらのボタンも aria-disabled（disabled にしてフォーカスを外さない）", () => {
+    const html = screen({ step: "sending" });
+    expect([...html.matchAll(/<button[^>]*aria-disabled="true"/g)]).toHaveLength(2);
+    expect(html).not.toMatch(/ disabled(=|>| )/);
+  });
+
+  it("許可したら、結果と「AI との接続を見る」だけにする", () => {
+    const html = screen({ step: "done" });
+    expect(html).toMatch(/<div role="status"><h1 tabindex="-1">許可しました<\/h1><p>この画面を閉じて、ターミナルか AI の画面に戻ってください。<\/p><\/div>/);
+    expect(html).toMatch(/<a class="es-gate-btn es-gate-btn--outline" href="\/settings\/connections">AI との接続を見る<\/a>/);
     expect(html).not.toContain("<button");
+    expect(html).not.toContain("AB12-CD34");
   });
 
-  it("announces a failure and keeps the button", () => {
-    const html = screen({ error: "合成の失敗", busy: true });
-    expect(html).toContain('<p role="alert" class="es-danger">合成の失敗</p>');
-    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*>許可</);
+  it("許可しなかったら、つながっていないことと「確認に戻る」だけにする", () => {
+    const html = screen({ step: "denied" });
+    expect(html).toMatch(/<div role="status"><h1 tabindex="-1">許可しませんでした<\/h1><p>AI は接続されていません。この画面は閉じて構いません。<\/p><\/div>/);
+    expect(actions(html)).toEqual(["確認に戻る"]);
   });
 });
 
 describe("LoginScreen", () => {
-  const html = renderToStaticMarkup(<LoginScreen onLogin={noop} />);
-  it("「書く」と NIHO アカウントで続けるボタン。パスワード欄は持たない", () => {
-    for (const text of ["書く", "NIHO アカウントで続けます。", "NIHOでログイン", "アカウントを作る", "ヘルプ", "© NIHO", "niho.life"]) expect(html).toContain(text);
-    expect(html).not.toMatch(/<input|type="password"/);
-    expect(html).toContain('<main class="es-split-box">');
-    // 名前（ロゴ）も header（banner）に入れ、ランドマークの外に中身を置かない（#43）
-    expect(html).toContain('<header class="es-lg-brand">');
-    expect(html).toContain('class="es-root es-root--scroll"');
+  it("アプリの名前と「NIHO アカウントで続ける」。パスワード欄も、行き先の無いリンクも持たない", () => {
+    const html = renderToStaticMarkup(<LoginScreen onLogin={noop} />);
+    expect(html).toContain("<h1>NIHO editor にログイン</h1>");
+    expect(actions(html)).toEqual(["NIHO アカウントで続ける"]);
+    expect(html).toContain("es-gate-btn--primary");
+    for (const text of ["© NIHO", '<a href="https://niho.life">niho.life</a>']) expect(html).toContain(text);
+    expect(html).not.toMatch(/<input|type="password"|アカウントを作る|ヘルプ|<img|url\(/);
     expect(unlabeledButtons(html)).toEqual([]);
   });
-  it("写真は持ち込まない（左は飾りの面で、読み上げない）", () => {
-    expect(html).toContain('<div class="es-split-ph" aria-hidden="true">');
-    expect(html).not.toMatch(/<img|background-image|url\(/);
+
+  it("写真のログインでは、写真の名前と絵にする", () => {
+    const html = renderToStaticMarkup(<LoginScreen app="photo" onLogin={noop} />);
+    expect(html).toContain("<h1>NIHO photo にログイン</h1>");
+    expect(html).not.toContain("NIHO editor");
+    expect(html).toContain(renderToStaticMarkup(<GateMark name="photo" large />));
+  });
+
+  it("確かめ直せるときは「もう一度確認」を主ボタンにし、ログインはその下に残す", () => {
+    const html = renderToStaticMarkup(<LoginScreen notice={<GateNote tone="danger" alert>合成の知らせ</GateNote>} onRetry={noop} onLogin={noop} />);
+    expect(actions(html)).toEqual(["もう一度確認", "NIHO アカウントで続ける"]);
+    expect([...html.matchAll(/es-gate-btn--(\w+)/g)].map((match) => match[1])).toEqual(["primary", "outline"]);
+    expect(html.indexOf("合成の知らせ")).toBeLessThan(html.indexOf("もう一度確認"));
   });
 });
 

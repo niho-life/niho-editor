@@ -41,14 +41,25 @@ import { navigate, useSettingsSidebar } from "./shared";
 
 export type PagesForced = { sidebar?: boolean };
 
-export function LoginDemo() {
-  return <LoginScreen onLogin={() => navigate("page:j1030")} />;
+export function LoginDemo({ app }: { app?: "editor" | "photo" }) {
+  return <LoginScreen app={app} onLogin={() => navigate("page:j1030")} />;
 }
 
-/** CLI の接続の許可（#361）。断られたときの一言も一緒に出す（いちばん長い状態）。 */
+/** CLI の接続の許可（#361）。断られたときの一言も一緒に出す（いちばん長い状態）。「許可しない」「確認に戻る」で行き来できる。 */
 export function CliConnectDemo() {
-  const [done, setDone] = useState(false);
-  return <CliConnectScreen code="AB12-CD34" done={done} busy={false} error="接続が上限の 20 に達しています。設定の「AI との接続」で使っていないものを切断してから、もう一度押してください" onApprove={() => setDone(true)} />;
+  const [step, setStep] = useState<"ask" | "done" | "denied">("ask");
+  return (
+    <CliConnectScreen
+      code="AB12-CD34"
+      account={ME.name}
+      step={step}
+      error="接続が上限の 20 に達しています。設定の「AI との接続」で使っていないものを切断してから、もう一度押してください"
+      onApprove={() => setStep("done")}
+      onDeny={() => setStep("denied")}
+      onBack={() => setStep("ask")}
+      manageHref="#/settings-web"
+    />
+  );
 }
 
 /** 本文の未確認の印（CONFIRM）は、公開版では確かめ済みの文字になる（モックは「8:00」に置き換える）。 */

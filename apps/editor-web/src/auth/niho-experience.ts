@@ -601,8 +601,9 @@ export function createNihoExperienceAuthProvider(deps: NihoExperienceAuthDeps = 
           code_challenge_method: "S256",
           state,
         },
-        title: "NIHOアカウントへ接続",
-        message: "NIHOの接続画面へ移動しています。",
+        title: "NIHO へ移動",
+        marks: ["editor", "niho"],
+        message: "NIHO へ移動しています",
         submitLabel: "続ける",
       });
       response.headers.append("Set-Cookie", setCookie(
@@ -636,7 +637,8 @@ export function createNihoExperienceAuthProvider(deps: NihoExperienceAuthDeps = 
           formAction: "'self'",
           fields,
           title: "NIHO editor に戻る",
-          message: "NIHO editor に戻っています。",
+          marks: ["niho", "editor"],
+          message: "NIHO editor に戻っています",
           submitLabel: "戻る",
         });
       }

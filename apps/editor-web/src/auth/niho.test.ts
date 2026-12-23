@@ -114,7 +114,7 @@ describe("NIHO auth provider", () => {
     expect(html).toContain(`name="state" value="${STATE}"`);
     expect([...html.matchAll(/<input type="hidden" name="([^"]+)"/g)].map((match) => match[1]).sort()).toEqual(["attemptId", "state"]);
     expect(html).not.toContain(VERIFIER);
-    expect(response.headers.get("content-security-policy")).toMatch(/^default-src 'none'; script-src 'nonce-[A-Za-z0-9_-]+'; form-action https:\/\/niho\.example\.invalid; base-uri 'none'; frame-ancestors 'none'; object-src 'none'$/);
+    expect(response.headers.get("content-security-policy")).toMatch(/^default-src 'none'; script-src 'nonce-([A-Za-z0-9_-]+)'; style-src 'nonce-\1'; form-action https:\/\/niho\.example\.invalid; base-uri 'none'; frame-ancestors 'none'; object-src 'none'$/);
     expect(response.headers.get("referrer-policy")).toBe("origin");
     expect(response.headers.get("cache-control")).toBe("no-store");
     const cookie = response.headers.getSetCookie().find((value) => value.startsWith(`${NIHO_PENDING_COOKIE}=`)) ?? "";
