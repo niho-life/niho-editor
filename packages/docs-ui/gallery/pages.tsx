@@ -1,10 +1,12 @@
 import { useState, type ReactNode } from "react";
 import {
   AccountPage,
+  CliConnectScreen,
   DestinationsPage,
   EditorDestinationsPage,
   EDITOR_SETTINGS_HREF,
   EditorSettingsAboutPage,
+  EditorSettingsConnectionsPage,
   EditorSettingsHub,
   EditorSettingsRecipePage,
   EditorSettingsTermsPage,
@@ -41,6 +43,12 @@ export type PagesForced = { sidebar?: boolean };
 
 export function LoginDemo() {
   return <LoginScreen onLogin={() => navigate("page:j1030")} />;
+}
+
+/** CLI の接続の許可（#361）。断られたときの一言も一緒に出す（いちばん長い状態）。 */
+export function CliConnectDemo() {
+  const [done, setDone] = useState(false);
+  return <CliConnectScreen code="AB12-CD34" done={done} busy={false} error="接続が上限の 20 に達しています。設定の「AI との接続」で使っていないものを切断してから、もう一度押してください" onApprove={() => setDone(true)} />;
 }
 
 /** 本文の未確認の印（CONFIRM）は、公開版では確かめ済みの文字になる（モックは「8:00」に置き換える）。 */
@@ -212,18 +220,23 @@ function useDemoTermRows(terms: EditorSettingsTerm[], save: (next: EditorSetting
   };
 }
 
-type WebSettingsView = { page: "hub" } | { page: "about" } | { page: "terms" } | { page: "recipe"; id: string };
+type WebSettingsView = { page: "hub" } | { page: "about" } | { page: "terms" } | { page: "connections" } | { page: "recipe"; id: string };
 
 function viewOf(href: string): WebSettingsView {
   if (href === EDITOR_SETTINGS_HREF.about) return { page: "about" };
   if (href === EDITOR_SETTINGS_HREF.terms) return { page: "terms" };
+  if (href === EDITOR_SETTINGS_HREF.connections) return { page: "connections" };
   const recipe = /^\/settings\/recipes\/(.+)$/.exec(href);
   return recipe?.[1] ? { page: "recipe", id: decodeURIComponent(recipe[1]) } : { page: "hub" };
 }
 
-/** editor-web の設定（2026-11-05 の 3 層）。開くページは `?about=1` / `?terms=1` / `?recipe=tpl-1`。 */
-export function WebSettingsDemo({ forced }: { forced: PagesForced & { terms?: boolean; recipe?: string; about?: boolean } }) {
-  const [view, setView] = useState<WebSettingsView>(forced.recipe ? { page: "recipe", id: forced.recipe } : forced.terms ? { page: "terms" } : forced.about ? { page: "about" } : { page: "hub" });
+/** editor-web の設定（2026-11-05 の 3 層）。開くページは `?about=1` / `?terms=1` / `?connections=1` / `?recipe=tpl-1`。 */
+export function WebSettingsDemo({ forced }: { forced: PagesForced & { terms?: boolean; recipe?: string; about?: boolean; connections?: boolean } }) {
+  const [view, setView] = useState<WebSettingsView>(forced.recipe ? { page: "recipe", id: forced.recipe } : forced.terms ? { page: "terms" } : forced.about ? { page: "about" } : forced.connections ? { page: "connections" } : { page: "hub" });
+  const [connections, setConnections] = useState([
+    { id: "c-1", name: "synthetic-macbook-pro-with-a-long-name.example.local", lastUsed: "3時間前" },
+    { id: "c-2", name: "合成の Mac mini", lastUsed: null },
+  ]);
   const [aiLang, setAiLang] = useState<EditorSettingsAiLang>("same");
   const [glossary, setGlossary] = useState<EditorSettingsTerm[]>(WEB_TERMS);
   const [recipes, setRecipes] = useState(WEB_RECIPES);
@@ -301,6 +314,18 @@ export function WebSettingsDemo({ forced }: { forced: PagesForced & { terms?: bo
         />
       )}
       {view.page === "terms" && <EditorSettingsTermsPage status={status} rows={glossaryRows} onNavigate={go} />}
+      {view.page === "connections" && (
+        <EditorSettingsConnectionsPage
+          status={status}
+          busy={false}
+          connections={connections}
+          onDisconnect={(id) => {
+            setConnections(connections.filter((entry) => entry.id !== id));
+            setStatus("切断しました");
+          }}
+          onNavigate={go}
+        />
+      )}
       {recipe && (
         <EditorSettingsRecipePage
           status={status}

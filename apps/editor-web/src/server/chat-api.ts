@@ -255,7 +255,7 @@ function isOffset(value: unknown): value is number {
  * AI が足した語だけに `ai` mark を付けた本文（ai/block-diff.ts）。付けた結果が保存の検査を通らなければ
  * （大きさの上限など）、`ai` 無しの本文をそのまま使う（安全側。印が無くても本文は同じ）。
  */
-function withAiMarks(before: readonly Block[], after: Block[]): Block[] {
+export function withAiMarks(before: readonly Block[], after: Block[]): Block[] {
   const marked = parseBlocks(markAiInserted(before, after));
   return marked.ok ? marked.value : after;
 }
@@ -319,13 +319,13 @@ function timeOf(segment: TranscriptText["segments"][number]): string | null {
   return segment.start === null ? null : clock(segment.start);
 }
 
-type TranscriptRead = { total: number; from: number; to: number; segments: { n: number; time: string | null; speaker: string | null; text: string }[] };
+export type TranscriptRead = { total: number; from: number; to: number; segments: { n: number; time: string | null; speaker: string | null; text: string }[] };
 
 /**
  * read_page に添える文字起こし（読み取り専用。本文の paragraphs とは別）。`from`〜`to` は 1 始まりの区間の番号。
  * 一度に返すのは TRANSCRIPT_READ_SEGMENTS_MAX 区間・合計 TRANSCRIPT_READ_CHARS_MAX 字まで（`to` は実際に返した最後の区間）。
  */
-function readTranscript(recording: TranscriptText, from: number, to: number): TranscriptRead {
+export function readTranscript(recording: TranscriptText, from: number, to: number): TranscriptRead {
   const total = recording.segments.length;
   const segments: TranscriptRead["segments"] = [];
   let chars = 0;
@@ -374,7 +374,7 @@ function searchRecording(page: { id: string; title: string }, recording: Transcr
   return { total, matches };
 }
 
-function createToolRunner(deps: {
+export function createToolRunner(deps: {
   store: ChatPagesStore;
   owner: OwnerId;
   workspace: WorkspaceEntry[];

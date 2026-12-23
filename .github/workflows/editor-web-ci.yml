@@ -109,7 +109,7 @@ jobs:
 
   # Web の検査は 3 つの並列 job（Issue #292。直列 1 本だと 5〜6 分で、長い所は e2e・unit test・build）。
   # 必須チェックの名前 `editor-web` は、下の集約 job が 3 つの結果をまとめて報告する（名前は branch protection の contexts にあるので変えない）。
-  #   editor-web-check: typecheck・lint・unit test（PostgreSQL の *.pg.test を含む）・Photo SDK の staging
+  #   editor-web-check: typecheck・lint・unit test（PostgreSQL の *.pg.test を含む）・Photo SDK の staging・CLI（packages/editor-cli）の test
   #   editor-web-build: 本番の build → 起動ガード → 公開 API v1 の e2e（standalone の build を使う部分）
   #   editor-web-e2e:   `next dev` の e2e（build を使わない部分）
   # e2e は test/e2e-smoke.test.mjs 1 本を `public API v1` の名前で 2 つに分けて走らせる（npm の test:e2e:api / test:e2e:dev。
@@ -157,6 +157,8 @@ jobs:
       - run: npm -C apps/editor-web test
       - name: Verify immutable Photo SDK runtime staging
         run: npm -C apps/editor-web run test:photo-runtime
+      - name: The CLI for external AI agents (packages/editor-cli, no dependencies)
+        run: npm -C packages/editor-cli test
 
   editor-web-build:
     needs: changes

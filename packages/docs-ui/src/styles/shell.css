@@ -728,6 +728,11 @@
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-links button{padding:4px 2px}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-links button:hover,:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-foot a:hover{color:var(--ed-ink)}
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-foot{font-size:12px;color:var(--ed-ink-mute);display:flex;gap:16px}
+/* CLI の接続の許可（#361）: ターミナルの番号と見比べるので、大きく・等幅で・途中で折らない */
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-split-box .es-danger{color:var(--ed-red)}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-cli-code{margin-top:22px;padding:12px 16px;border:1px solid var(--ed-line-2);border-radius:14px;background:var(--ed-white)}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-cli-code dt{font-size:12.5px;font-weight:600;color:var(--ed-ink-mute)}
+:where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-cli-code dd{font:600 26px/1.4 var(--ed-font-mono);letter-spacing:.04em;white-space:nowrap;color:var(--ed-ink)}
 
 /* ===== 公開プレビュー（上のバーの切り替えは、沈めたトラック＋白いピル。緑にしない） ===== */
 :where([data-docs-app-root]):where([data-docs-shared-ui]) .es-root .es-pvbar{position:sticky;top:0;z-index:21;flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;min-height:46px;padding:6px 18px;background:var(--ed-shell);color:var(--ed-ink);border-bottom:1px solid var(--ed-line);font-size:13px}

@@ -21,9 +21,11 @@ const ALLOWED_PATHS = [
   /^\/destinations\/[a-z0-9-]{1,64}$/,
   /^\/account$/,
   /^\/settings$/,
-  /^\/settings\/(?:about|terms)$/,
+  /^\/settings\/(?:about|terms|connections)$/,
   /^\/settings\/recipes\/[a-z0-9][a-z0-9-]{0,63}$/,
   /^\/google-docs\/connect$/,
+  // CLI のログインの許可（#361）。challenge は base64url(sha256(…)) の 43 文字だけ
+  /^\/connect\/cli\/[A-Za-z0-9_-]{43}$/,
   ...PHOTO_PATHS,
 ];
 
