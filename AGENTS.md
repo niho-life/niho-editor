@@ -34,7 +34,6 @@
 ## 鍵と秘密
 
 - 鍵・token は Secret Manager に置き、画面の実行 ID だけが読む。**入れるのはオーナーだけ**（`scripts/editor-deploy/set-*-key.sh` が標準入力から読む。引数では受け付けない）。**AI エージェントは鍵を扱わない。**
-- 本人が自分の端末に発行する CLI の接続（`packages/editor-cli`。[`docs/architecture/editor-cli.md`](docs/architecture/editor-cli.md) §2）は、上の「鍵」とは別。許可を押すのは本人だけで、AI は押さず、鍵のファイルも開かない。
 - 鍵・token・プロンプト・本文を、ログ・エラーの本文・DB の平文・画面・Issue・PR に出さない。ログは失敗の種類と HTTP ステータスだけ。
 - このリポジトリは公開。**本番のプロジェクト ID・プロジェクト番号・バケット名・URL・メールアドレスを書かない。** それらは `scripts/editor-deploy/deploy.env`（`.gitignore` 済み）に置く。
 - 実データ・顧客の非公開情報・秘密鍵・DB 接続情報をコミットしない。fixture は合成データだけ。
