@@ -8,7 +8,10 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
@@ -18,6 +21,7 @@ if (!databaseUrl) throw new Error("DATABASE_URL is required for the e2e smoke te
 
 const appDir = fileURLToPath(new URL("..", import.meta.url));
 const nextBin = fileURLToPath(new URL("../node_modules/next/dist/bin/next", import.meta.url));
+const cliBin = fileURLToPath(new URL("../../../packages/editor-cli/bin/niho-editor.mjs", import.meta.url));
 const OTHER_OWNER = "synthetic-other-owner";
 const STUB_OWNER = "stub-user";
 
@@ -1222,6 +1226,90 @@ describe("editor-web e2e (stub, next dev)", () => {
     ]) {
       assert.deepEqual(await snapshot(await audioOf(id)), unknown, label);
       assert.deepEqual(await snapshot(await audioOf(id, { range: "bytes=999-" })), unknown, `${label} with a range`);
+    }
+  });
+
+  it("lets the real CLI sign in after the owner's approval, create, read, edit, and stops it when disconnected (#361)", async () => {
+    const home = await mkdtemp(join(tmpdir(), "niho-editor-e2e-"));
+    /** 実物の CLI を別の process で動かす。`onOutput` は出力が増えるたびに、それまでの全部を受け取る。 */
+    const cli = (args, { input = "", onOutput } = {}) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, [cliBin, ...args], { env: { PATH: process.env.PATH, HOME: home, NIHO_EDITOR_ORIGIN: base }, stdio: ["pipe", "pipe", "pipe"] });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8").on("data", (chunk) => {
+          stdout += chunk;
+          onOutput?.(stdout);
+        });
+        child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk));
+        child.stdin.end(input);
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ code, stdout, stderr }));
+      });
+    try {
+      assert.equal((await cli(["status"])).code, 3, "not connected yet");
+
+      // 許可: CLI が出した URL を本人の画面で開き、同じ確認番号を見てから許可する
+      let approval = null;
+      const login = await cli(["login", "--no-open", "--label", "合成の Mac e2e"], {
+        onOutput: (text) => {
+          const url = /https?:\/\/\S+\/connect\/cli\/([A-Za-z0-9_-]{43})/.exec(text);
+          const code = /確認番号: ([0-9A-F]{4}-[0-9A-F]{4})/.exec(text)?.[1];
+          if (!url || !code || approval) return;
+          approval = (async () => {
+            const screen = await fetch(url[0]);
+            assert.equal(screen.status, 200);
+            const html = await screen.text();
+            assert.ok(html.includes(code), "the screen shows the same confirmation code");
+            assert.match(html, /自分で始めた覚えがなければ、許可しないでください/);
+            assert.equal((await write("POST", "/api/cli/login/approve", { challenge: url[1] }, { origin: "https://evil.example" })).status, 403);
+            assert.equal((await write("POST", "/api/cli/login/approve", { challenge: url[1] })).status, 204);
+          })();
+          approval.catch(() => undefined);
+        },
+      });
+      await approval;
+      assert.equal(login.code, 0, login.stderr);
+      assert.equal((await fetch(`${base}/connect/cli/not-a-challenge`)).status, 404);
+
+      const created = await cli(["create", "--title", "CLI の合成の題名 e2e", "--json"], { input: "- [ ] 合成の用事 1\n- [ ] 合成の用事 2\n" });
+      assert.equal(created.code, 0, created.stderr);
+      const page = JSON.parse(created.stdout);
+      createdIds.push(page.id);
+      assert.equal(page.url, `${base}/p/${page.id}`);
+      const screen = await fetch(page.url);
+      assert.equal(screen.status, 200);
+      const html = await screen.text();
+      assert.match(html, /CLI の合成の題名 e2e/);
+      assert.match(html, /合成の用事 2/);
+
+      const read = await cli(["read", page.url]);
+      assert.equal(read.code, 0, read.stderr);
+      assert.match(read.stdout, /revision: 1\n/);
+      assert.ok(read.stdout.includes("- [ ] 合成の用事 1\n- [ ] 合成の用事 2"));
+
+      const change = JSON.stringify({ find: "- [ ] 合成の用事 2", replace: "- [ ] 合成の用事 2\n- [ ] 合成の用事 3" });
+      const edited = await cli(["edit", page.url, "--revision", "1"], { input: change });
+      assert.equal(edited.code, 0, edited.stderr);
+      assert.match(edited.stdout, /revision: 2\n/);
+      const stale = await cli(["edit", page.url, "--revision", "1"], { input: change });
+      assert.equal(stale.code, 4, "an old revision is a conflict");
+      const after = (await (await fetch(`${base}/api/pages/${page.id}`)).json()).page;
+      assert.equal(after.revision, 2);
+      assert.equal(JSON.stringify(after.blocks).split("合成の用事 3").length - 1, 1, "the refused edit wrote nothing");
+
+      // 本人が設定の画面から切断すると、次の要求から使えない
+      const settings = await (await fetch(`${base}/settings/connections`)).text();
+      assert.match(settings, /合成の Mac e2e/);
+      const { connections } = await (await fetch(`${base}/api/cli/connections`)).json();
+      const mine = connections.find((connection) => connection.label === "合成の Mac e2e");
+      assert.equal((await write("DELETE", `/api/cli/connections/${mine.id}`)).status, 204);
+      assert.equal((await cli(["read", page.url])).code, 3);
+      // cookie（stub では常にログイン中）だけでは、道具は動かない
+      assert.equal((await write("POST", "/api/cli/tools", { tool: "folders", input: {} })).status, 401);
+    } finally {
+      await pool.query("DELETE FROM cli_connections WHERE owner = $1 AND label = '合成の Mac e2e'", [STUB_OWNER]);
+      await rm(home, { recursive: true, force: true });
     }
   });
 });

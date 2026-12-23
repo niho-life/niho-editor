@@ -57,7 +57,10 @@ describe("PostgreSQL editor store", { skip: databaseUrl === undefined }, () => {
     // page_recording_audios は 2 本目以降の音声（#36 段 3b-4）、recipes は手順（#37）
     // page_transcripts・page_transcript_versions は文字起こしのタブの本文と版（#310。文字起こしの案の表は contract で落とした）
     // publications（作り直し）・publication_versions・publication_redirects・site_connections・site_connection_keys・preview_tokens は公開（0009）
+    // cli_login_grants・cli_connections は CLI の許可と接続（#361）
     const documented = [
+      "cli_login_grants",
+      "cli_connections",
       "pages",
       "page_versions",
       "assets",

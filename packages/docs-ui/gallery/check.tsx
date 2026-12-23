@@ -52,6 +52,7 @@ const VARIANTS: { id: string; widths: readonly number[] }[] = [
   // 設定（editor-web。2026-11-05 の 3 層: 固有名詞・あなたについて・既定の手順・足した手順。一覧は screens.ts の settings-web）
   { id: "settings-web?terms=1", widths: [1440, 390, 375, 320] },
   { id: "settings-web?about=1", widths: [1440, 390, 375, 320] },
+  { id: "settings-web?connections=1", widths: [1440, 390, 375, 320] },
   { id: "settings-web?recipe=tpl-1", widths: [1440, 390, 375, 320] },
   { id: "settings-web?recipe=r-talk", widths: [1440, 390, 375, 320] },
   // 発信先（editor-web。#41。発信先を追加・新しい鍵・URL の編集・鍵の再発行の確認・接続の解除の確認）

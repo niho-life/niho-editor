@@ -9,7 +9,7 @@ import { editorDestinationConnection, type EditorDestinationFace } from "./edito
 
 /**
  * editor.niho.life の設定（オーナー決定 2026-11-05。モック docs/mockups/editor-settings-refine-v1.html）。
- * 3 層に分ける: 一覧（EditorSettingsHub）→ 詳細ページ（あなたについて・公開用の著者紹介・固有名詞・手順）→ 集中編集のシート（段階の指示・文書ガイド）。
+ * 3 層に分ける: 一覧（EditorSettingsHub）→ 詳細ページ（あなたについて・公開用の著者紹介・固有名詞・AI との接続・手順）→ 集中編集のシート（段階の指示・文書ガイド）。
  *
  * - 一覧には変えられる物だけを行にする。行そのものが詳細へのリンク（「編集」ボタンは置かない）。提案の言語だけはその場で決める。
  * - 変えられない事実は使う場所へ移した（形式→ファイル選択の accept と断る文、上限・30 日→「データ」の ⓘ と録音の断り、
@@ -85,6 +85,7 @@ export const EDITOR_SETTINGS_HREF = {
   about: "/settings/about",
   author: "/settings/author",
   terms: "/settings/terms",
+  connections: "/settings/connections",
   recipe: (id: string) => `/settings/recipes/${encodeURIComponent(id)}`,
   /** 発信先の管理（URL は設定の下ではなく今のまま）。 */
   destinations: "/destinations",
@@ -107,6 +108,10 @@ export const EDITOR_SETTINGS_TEXT = {
   authorEmpty: "まだ書いていません",
   termsSub: "AI の提案と文字起こし修正に、この表記のとおりに書くよう渡します",
   termEmpty: "表記を入れてください",
+  connections: "AI との接続",
+  connectionsValue: "Codex・Claude Code から使う",
+  connectionsSub: "Codex・Claude Code などの AI が、あなたのページを読んで作成・編集するための接続です。切断すると、次の操作から使えなくなります",
+  connectionsEmpty: "まだありません。Codex か Claude Code に「NIHO editor を使えるようにして」と頼んでください",
   fixedSteps: "既定の手順は段階の数を変えられません",
   stepHint: "前の段階の結果と文書ガイド・固有名詞は自動で渡されます",
   guideInfo: "文書ガイドは、この手順のどの段階にも渡すお手本です（構成・書き方・表記・してはいけないこと）。",
@@ -482,6 +487,15 @@ export function EditorSettingsHub(props: EditorSettingsHubProps) {
                 {shown.length ? shown.join(" · ") : EDITOR_SETTINGS_TEXT.empty}
                 {glossary.length > shown.length && <small className="es-row-more">＋{glossary.length - shown.length}</small>}
               </span>
+            </span>
+            <span className="es-row-e">
+              <Icon name="chev" />
+            </span>
+          </a>
+          <a className="es-row es-row--link" {...linkTo(EDITOR_SETTINGS_HREF.connections, onNavigate)}>
+            <span className="es-row-k">{EDITOR_SETTINGS_TEXT.connections}</span>
+            <span className="es-row-v">
+              <span className="es-row-1l">{EDITOR_SETTINGS_TEXT.connectionsValue}</span>
             </span>
             <span className="es-row-e">
               <Icon name="chev" />
@@ -863,7 +877,46 @@ export function EditorSettingsTermsPage({ status, rows, onNavigate }: EditorSett
   );
 }
 
-// ===== 2c. 手順（/settings/recipes/{id}）と 3. 集中編集のシート =====
+// ===== 2c. AI との接続（/settings/connections。#361） =====
+
+/** `lastUsed` は最後に使った時刻の言葉（`3時間前`）。まだ使っていなければ null。 */
+export type EditorSettingsConnection = { id: string; name: string; lastUsed: string | null };
+
+export type EditorSettingsConnectionsPageProps = {
+  status: string;
+  busy: boolean;
+  connections: readonly EditorSettingsConnection[];
+  onDisconnect: (id: string) => void;
+  onNavigate: (href: string) => void;
+};
+
+/** CLI の接続の一覧。足すのは AI の側（`niho-editor login`）なので、ここには切断だけを置く。 */
+export function EditorSettingsConnectionsPage({ status, busy, connections, onDisconnect, onNavigate }: EditorSettingsConnectionsPageProps) {
+  return (
+    <SubPage title={EDITOR_SETTINGS_TEXT.connections} sub={<span>{EDITOR_SETTINGS_TEXT.connectionsSub}</span>} status={status} onNavigate={onNavigate}>
+      <div className="es-grp">
+        {connections.length === 0 && (
+          <div className="es-row es-row--note">
+            <span>{EDITOR_SETTINGS_TEXT.connectionsEmpty}</span>
+          </div>
+        )}
+        {connections.map((connection) => (
+          <div key={connection.id} className="es-row">
+            <span className="es-row-k">{connection.name}</span>
+            <span className="es-row-v">{connection.lastUsed === null ? "まだ使っていません" : `最後に使った時刻 ${connection.lastUsed}`}</span>
+            <span className="es-row-e">
+              <button type="button" className="es-btn es-btn--quiet es-btn--sm es-btn--danger" aria-label={`${connection.name} を切断`} {...busyProps(busy)} onClick={() => !busy && onDisconnect(connection.id)}>
+                切断
+              </button>
+            </span>
+          </div>
+        ))}
+      </div>
+    </SubPage>
+  );
+}
+
+// ===== 2d. 手順（/settings/recipes/{id}）と 3. 集中編集のシート =====
 
 /** 手順のページで開いているシート（呼ぶ側が持つ。下書きもここに入る）。 */
 export type EditorRecipeSheet =

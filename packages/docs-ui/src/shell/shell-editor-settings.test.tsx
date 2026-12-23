@@ -4,6 +4,7 @@ import {
   EDITOR_SETTINGS_TEXT,
   EditorSettingsAboutPage,
   EditorSettingsAuthorPage,
+  EditorSettingsConnectionsPage,
   EditorSettingsHub,
   EditorSettingsRecipePage,
   EditorSettingsTermsPage,
@@ -12,6 +13,7 @@ import {
   type EditorRecipeSheet,
   type EditorSettingsAboutPageProps,
   type EditorSettingsAuthorPageProps,
+  type EditorSettingsConnectionsPageProps,
   type EditorSettingsHubProps,
   type EditorSettingsRecipe,
   type EditorSettingsRecipePageProps,
@@ -544,5 +546,50 @@ describe("EditorSettingsRecipePage（/settings/recipes/{id}）", () => {
     expect(buttonAttrs(busy, "朝市レポート.md を外す")).toContain('aria-disabled="true"');
     expect(buttonAttrs(busy, "文書ガイドを抽出")).toContain('aria-disabled="true"');
     expect(busy).not.toMatch(/<button[^>]*\sdisabled=""/);
+  });
+});
+
+describe("EditorSettingsConnectionsPage（/settings/connections。#361）", () => {
+  const page = (patch: Partial<EditorSettingsConnectionsPageProps> = {}) =>
+    renderToStaticMarkup(
+      <EditorSettingsConnectionsPage
+        status=""
+        busy={false}
+        connections={[
+          { id: "c-1", name: "合成の MacBook", lastUsed: "3時間前" },
+          { id: "c-2", name: "合成の Mac mini", lastUsed: null },
+        ]}
+        onDisconnect={noop}
+        onNavigate={noop}
+        {...patch}
+      />,
+    );
+
+  it("is reached from the AI group of the hub", () => {
+    const markup = hub();
+    const ai = markup.slice(markup.indexOf('id="es-s-ai"'), markup.indexOf('id="es-s-steps"'));
+    expect(ai).toContain('href="/settings/connections"');
+    expect(textOf(ai)).toContain("AI との接続");
+  });
+
+  it("shows the name, the last use and a disconnect button named after each connection", () => {
+    const markup = page();
+    const shown = textOf(markup);
+    expect(shown).toContain("合成の MacBook");
+    expect(shown).toContain("最後に使った時刻 3時間前");
+    expect(shown).toContain("まだ使っていません");
+    for (const name of ["合成の MacBook を切断", "合成の Mac mini を切断"]) expect(buttonAttrs(markup, name)).toBeDefined();
+    expect(markup).toContain('href="/settings"');
+    expect(markup).toContain('role="status"');
+  });
+
+  it("keeps the buttons focusable but inert-looking while disconnecting", () => {
+    expect(buttonAttrs(page({ busy: true }), "合成の MacBook を切断")).toContain('aria-disabled="true"');
+  });
+
+  it("tells how to start when there is no connection", () => {
+    const markup = page({ connections: [] });
+    expect(textOf(markup)).toContain("Codex か Claude Code に「NIHO editor を使えるようにして」と頼んでください");
+    expect(markup).not.toContain("<button");
   });
 });

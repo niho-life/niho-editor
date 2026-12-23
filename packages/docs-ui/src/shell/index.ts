@@ -105,6 +105,7 @@ export {
   type PublishStopProps,
 } from "./publish-sheet";
 export { LoginScreen, type LoginScreenProps } from "./login";
+export { CliConnectScreen, type CliConnectScreenProps } from "./cli-connect";
 export { PublishPreview, type PublishPreviewDest, type PublishPreviewProps } from "./preview";
 export {
   SHELL_DEST_PILL,
@@ -144,6 +145,7 @@ export {
   EDITOR_SETTINGS_TEXT,
   EditorSettingsAboutPage,
   EditorSettingsAuthorPage,
+  EditorSettingsConnectionsPage,
   EditorSettingsHub,
   EditorSettingsRecipePage,
   EditorSettingsTermsPage,
@@ -160,6 +162,8 @@ export {
   type EditorSettingsAuthor,
   type EditorSettingsAuthorPageProps,
   type EditorSettingsAudioFacts,
+  type EditorSettingsConnection,
+  type EditorSettingsConnectionsPageProps,
   type EditorSettingsGuideExtraction,
   type EditorSettingsHubProps,
   type EditorSettingsRecipe,

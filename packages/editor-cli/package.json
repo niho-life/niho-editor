@@ -1,0 +1,16 @@
+{
+  "name": "@niho/editor-cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "外の AI（Codex・Claude Code）から NIHO editor のページを作る・読む・直す CLI（docs/architecture/editor-cli.md）",
+  "type": "module",
+  "bin": {
+    "niho-editor": "./bin/niho-editor.mjs"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

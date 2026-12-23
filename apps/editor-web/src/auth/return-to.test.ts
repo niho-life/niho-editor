@@ -6,7 +6,7 @@ const ID = "6f1d0d7c-6f6c-4c39-9a52-6a1f3b1c0d11";
 
 describe("safeReturnTo", () => {
   it("keeps the editor's own screens", () => {
-    for (const path of ["/", "/p/new", `/p/${ID}`, `/p/${ID.toUpperCase()}`, "/destinations", "/destinations/my-site-1", "/account", "/settings", "/settings/about", "/settings/terms", "/settings/recipes/tpl-1", "/photo", "/photo/trash", `/photo/${ID}`]) {
+    for (const path of ["/", "/p/new", `/p/${ID}`, `/p/${ID.toUpperCase()}`, "/destinations", "/destinations/my-site-1", "/account", "/settings", "/settings/about", "/settings/terms", "/settings/connections", "/settings/recipes/tpl-1", "/photo", "/photo/trash", `/photo/${ID}`]) {
       expect(safeReturnTo(path), path).toBe(path);
     }
     expect(safeReturnTo("/p/new?from=recording")).toBe("/p/new?from=recording");
@@ -23,6 +23,16 @@ describe("safeReturnTo", () => {
     expect(safeReturnTo("/p/new?destination=exp&lang=en&experience=../private")).toBe("/p/new");
     expect(safeReturnTo("/p/new?destination=exp&lang=en&nihoUserId=secret")).toBe("/p/new");
     expect(safeReturnTo("/p/new?from=recording#x")).toBe("/p/new?from=recording");
+  });
+
+  it("returns to the CLI approval only for a well-formed challenge", () => {
+    const challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
+    expect(safeReturnTo(`/connect/cli/${challenge}`)).toBe(`/connect/cli/${challenge}`);
+    expect(safeReturnTo(`/connect/cli/${challenge}?x=1#y`)).toBe(`/connect/cli/${challenge}`);
+    expect(loginPath(`/connect/cli/${challenge}`)).toBe(`/auth/login?next=%2Fconnect%2Fcli%2F${challenge}`);
+    for (const raw of ["/connect/cli", "/connect/cli/", `/connect/cli/${challenge}x`, `/connect/cli/${challenge.slice(1)}`, `/connect/cli/${challenge}/`, `/connect/cli/${challenge.slice(1)}%2F`, `/connect/cli/${challenge.slice(1)}=`, `/connect/${challenge}`, `/x/connect/cli/${challenge}`]) {
+      expect(safeReturnTo(raw), raw).toBe("/");
+    }
   });
 
   it("answers / to anything that could leave the editor (open redirect)", () => {

@@ -26,7 +26,8 @@
 | `/p/{id}/preview?to={dest}` | 発信先での見え方（発信先が発行するプレビュー URL を埋め込む） |
 | `/destinations`、`/destinations/{id}` | 発信先の一覧と、本人のサイトの接続 |
 | `/account` | 役割とつながり |
-| `/settings`、`/settings/about`、`/settings/author`、`/settings/terms`、`/settings/recipes/{id}` | 設定の一覧（AI・手順・データ）と、あなたについて・公開用の著者紹介・固有名詞・手順の詳細（§2.2） |
+| `/settings`、`/settings/about`、`/settings/author`、`/settings/terms`、`/settings/connections`、`/settings/recipes/{id}` | 設定の一覧（AI・手順・データ）と、あなたについて・公開用の著者紹介・固有名詞・AI との接続・手順の詳細（§2.2） |
+| `/connect/cli/{challenge}` | CLI のログインの許可（[editor-cli.md](editor-cli.md)） |
 | `/auth/login`、`/auth/callback`、`/editor/auth/callback` | Google/PhotoとNIHO本人認証を分けたアカウント接続（既存client IDは互換のため維持） |
 | `/s/{token}` | リンクで共有（読み取り専用、ログイン不要） |
 
@@ -210,6 +211,8 @@ Cursor や Claude の分割ビューのように、パネルをある程度好�
   ページを移っても残る。鉛筆から新しい会話を始め、三点メニューから過去の会話へ戻る。
   鍵・プロンプト・モデルへ送った文は残さない。チャットが書き換えたものは、版から戻せる。
 - 提案 → 採用の API（`/ai/proposals`・`/ai/adoptions`）は画面から呼ばれなくなったので外した（#278。オーナー決定 2026-11-06）。会話の表・列は残り、以前の提案の発言も履歴として読める。
+
+- **外の AI（Codex・Claude Code）は CLI から入る**（オーナー決定 2026-12-23。#361。[editor-cli.md](editor-cli.md)）。書ける範囲は本人の全ページで、画面の中のチャットの範囲（上の「書けるのは作業場だけ」）は変えない。書き込みの守り（読んだ版・版を残す・画像と文字起こしを守る）はチャットと同じ実装を通す。削除・公開・共有は出さない。
 
 ### 6.1 実行経路は 2 つ（オーナー決定 2026-11-01：旧 NIHO docs の AI チャットを踏襲する）
 

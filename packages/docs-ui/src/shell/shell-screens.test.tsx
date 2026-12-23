@@ -4,6 +4,7 @@ import {
   AccountPage,
   DestinationsPage,
   EditorShell,
+  CliConnectScreen,
   LoginScreen,
   PublishPreview,
   PublishSheet,
@@ -58,6 +59,30 @@ function form(over: Partial<PublishFormProps> = {}) {
     />,
   );
 }
+
+describe("CliConnectScreen（#361）", () => {
+  const screen = (patch: Partial<Parameters<typeof CliConnectScreen>[0]> = {}) => renderToStaticMarkup(<CliConnectScreen code="AB12-CD34" done={false} busy={false} error={null} onApprove={noop} {...patch} />);
+
+  it("shows the confirmation code, the warning, and 許可 as the only button", () => {
+    const html = screen();
+    expect(html).toContain("<dt>確認番号</dt><dd>AB12-CD34</dd>");
+    expect(html).toContain("自分で始めた覚えがなければ、許可しないでください。");
+    expect([...html.matchAll(/<button\b[^>]*>([^<]*)<\/button>/g)].map(([, name]) => name)).toEqual(["許可"]);
+    expect(html).not.toContain('role="alert"');
+  });
+
+  it("says it is done and removes the button after the approval", () => {
+    const html = screen({ done: true });
+    expect(html).toContain("許可しました。この画面は閉じて構いません。");
+    expect(html).not.toContain("<button");
+  });
+
+  it("announces a failure and keeps the button", () => {
+    const html = screen({ error: "合成の失敗", busy: true });
+    expect(html).toContain('<p role="alert" class="es-danger">合成の失敗</p>');
+    expect(html).toMatch(/<button[^>]*aria-disabled="true"[^>]*>許可</);
+  });
+});
 
 describe("LoginScreen", () => {
   const html = renderToStaticMarkup(<LoginScreen onLogin={noop} />);

@@ -5,7 +5,7 @@ import "./gallery.css";
 import { StrictMode, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Check } from "./check";
-import { AccountDemo, DestDemo, LoginDemo, PreviewDemo, SettingsDemo, SiteDemo, WebDestDemo, WebSettingsDemo, WebSiteDemo } from "./pages";
+import { AccountDemo, CliConnectDemo, DestDemo, LoginDemo, PreviewDemo, SettingsDemo, SiteDemo, WebDestDemo, WebSettingsDemo, WebSiteDemo } from "./pages";
 import type { ShellDest } from "../src/shell";
 import { Screen, type ScreenForced } from "./screen";
 import { SplitDemo } from "./split-demo";
@@ -48,6 +48,7 @@ const DESTS: ShellDest[] = ["exp", "niho", "site"];
 function Body({ id, forced }: { id: string; forced: ScreenForced }) {
   const [name = "", arg = ""] = id.split(":");
   if (name === "login") return <LoginDemo />;
+  if (name === "cli-connect") return <CliConnectDemo />;
   if (name === "preview") return <PreviewDemo id={arg || "kita"} />;
   if (name === "dest") return <DestDemo forced={forced} />;
   if (name === "site") return <SiteDemo forced={forced} />;
@@ -85,6 +86,7 @@ function App() {
     // 設定（editor-web）の、開いている編集
     terms: params.get("terms") === "1",
     about: params.get("about") === "1",
+    connections: params.get("connections") === "1",
     recipe: params.get("recipe") ?? undefined,
     // 発信先（editor-web）の、開いている下書き・確認・新しい鍵
     add: params.get("add") === "1",
