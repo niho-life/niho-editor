@@ -812,7 +812,7 @@ describe("PageEditor drafts on this device (IndexedDB)", () => {
     await settleIdb();
     expect(await drafts.get(PAGE_ID)).toBeNull();
     expect(container!.querySelector("[data-conflict-band]")).toBeNull();
-    await advance(5000);
+    await advance(4000);
     expect(fetchMock).not.toHaveBeenCalled();
     expect(status()?.textContent).toBe("保存済み");
   });
@@ -1154,6 +1154,91 @@ describe("a new page (id null)", () => {
       // 作った内容より新しいかは分からないので、もとの revision のまま（次に開いたときに帯で比べる）
       expect(await drafts.get(CREATED)).toMatchObject({ baseRevision: 0, title: "一二" });
     });
+  });
+});
+
+describe("PageEditor 外（CLI の AI など）からの書き込みの読み直し", () => {
+  type Server = { title: string; blocks: unknown[]; revision: number; updatedAt: string; lang?: string; cover?: string | null; lead?: string | null };
+
+  /** revision を持つサーバー（同じなら 204、保存は baseRevision が違えば 409）。 */
+  function server(initial: Server) {
+    const state = { page: initial, checks: 0, saves: [] as Array<Record<string, unknown>> };
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (init.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+        if (body.baseRevision !== state.page.revision) return json(409, { error: "conflict", page: { id: PAGE_ID, ...state.page } });
+        state.saves.push(body);
+        state.page = { ...state.page, ...(body.title !== undefined ? { title: body.title as string } : {}), ...(body.blocks !== undefined ? { blocks: body.blocks as unknown[] } : {}), revision: state.page.revision + 1 };
+        return json(200, { page: { id: PAGE_ID, revision: state.page.revision } });
+      }
+      state.checks += 1;
+      const since = new URL(url, "http://localhost").searchParams.get("since");
+      return Number(since) === state.page.revision ? new Response(null, { status: 204 }) : json(200, { page: { id: PAGE_ID, ...state.page } });
+    }));
+    /** 外から書く（revision が進む）。 */
+    const write = (change: Partial<Server>) => {
+      state.page = { ...state.page, ...change, revision: state.page.revision + 1 };
+    };
+    return { state, write };
+  }
+  const start = { title: "やること", blocks: paragraph("歯医者に電話"), revision: 3, updatedAt: UPDATED_AT, lang: "ja", cover: null, lead: null };
+  const bodyText = () => bodyEditor().getText({ blockSeparator: "|" });
+
+  it("開いたまま、題名・本文・言語・リードが新しくなり、続けて入力しても競合しない（AI の変更も残る）", async () => {
+    const { state, write } = server(start);
+    const events = { onTitleChange: vi.fn(), onSaved: vi.fn(), onLangChange: vi.fn() };
+    await renderEditor({ title: start.title, blocks: start.blocks, revision: 3, lang: "ja", cover: null, lead: null }, { events });
+    await advance(5000);
+    expect(state.checks).toBe(1);
+    expect(events.onSaved).not.toHaveBeenCalled();
+
+    write({ title: "12/24 やること", blocks: [...paragraph("歯医者に電話"), ...paragraph("牛乳を買う")], lang: "en", lead: "外のリード" });
+    await advance(5000);
+    expect(bodyText()).toBe("歯医者に電話|牛乳を買う");
+    expect(container!.querySelector<HTMLTextAreaElement>("textarea.page-title")!.value).toBe("12/24 やること");
+    expect(events.onTitleChange).toHaveBeenLastCalledWith("12/24 やること");
+    expect(events.onLangChange).toHaveBeenLastCalledWith("en");
+    expect(events.onSaved).toHaveBeenCalledTimes(1);
+    // 載せただけでは保存しない
+    await advance(3000);
+    expect(state.saves).toEqual([]);
+
+    await act(async () => { bodyEditor().commands.insertContentAt(1, "朝に"); });
+    await waitForAutosave();
+    expect(state.saves).toHaveLength(1);
+    expect(state.saves[0]).toMatchObject({ baseRevision: 4 });
+    expect(JSON.stringify(state.page.blocks)).toContain("朝に歯医者に電話");
+    expect(JSON.stringify(state.page.blocks)).toContain("牛乳を買う");
+    expect(alertBand()).toBeNull();
+  });
+
+  it("未保存の入力があるときは置き換えず、今までどおり競合の帯で選べる。帯が出ている間も置き換えない", async () => {
+    const { state, write } = server(start);
+    await renderEditor({ title: start.title, blocks: start.blocks, revision: 3 });
+    write({ blocks: paragraph("外の本文") });
+    await act(async () => { bodyEditor().commands.insertContentAt(1, "自分の"); });
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(bodyText()).toBe("自分の歯医者に電話");
+    await waitForAutosave();
+    expect(alertBand()).not.toBeNull();
+    await advance(30_000);
+    expect(bodyText()).toBe("自分の歯医者に電話");
+    expect(state.saves).toEqual([]);
+    expect(state.checks).toBe(0);
+  });
+
+  it("AI の変更を表示している間は置き換えず、閉じたら読み直す", async () => {
+    const { write } = server(start);
+    await renderEditor({ title: start.title, blocks: start.blocks, revision: 3 });
+    const editor = bodyEditor();
+    await act(async () => { editor.commands.showAiDiff({ before: paragraph("前の文") }); });
+    write({ blocks: paragraph("外の本文") });
+    await advance(10_000);
+    expect(editor.state.doc.textContent).toBe("歯医者に電話");
+    await act(async () => { editor.commands.hideAiDiff(); });
+    await advance(5000);
+    expect(editor.state.doc.textContent).toBe("外の本文");
+    expect(editor.isEditable).toBe(true);
   });
 });
 

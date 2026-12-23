@@ -661,6 +661,16 @@ export class EditorStore {
     });
   }
 
+  /** 今の revision だけ（本文を読まない）。開いている画面が、外で書き換わったかを確かめる。見える範囲は getPage と同じ。 */
+  async getPageRevision(owner: OwnerId, id: string): Promise<number | null> {
+    assertOwner(owner);
+    if (!isPageId(id)) return null;
+    return this.#orNull(async () => {
+      const result = await this.#db.query<{ revision: number }>("SELECT revision FROM pages WHERE owner = $1 AND deleted_at IS NULL AND id = $2", [owner, id]);
+      return result.rows[0]?.revision ?? null;
+    });
+  }
+
   /**
    * 指定したものだけを変え、revision を +1 して updated_at を進める。
    * `baseRevision` が今の revision と違えば何も書かずに `conflict` と今のページを返す。

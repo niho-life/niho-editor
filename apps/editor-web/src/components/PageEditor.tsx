@@ -34,8 +34,10 @@ import {
 } from "@/lib/drafts";
 import type { AiDiffState, AttachedAiDiff, PageText } from "@/lib/attached-page";
 import { MAX_LEAD_CHARS, MAX_TITLE_CHARS } from "@/lib/page-limits";
+import { createPageRefresh, type PageRefreshDeps } from "@/lib/page-refresh";
 import { UNCREATED_REVISION, classifySaveFailure, createPageSaver, type PageSaver } from "@/lib/page-save";
 import type { RestoredPage } from "@/lib/page-actions-client";
+import { usePageWatch } from "@/lib/page-watch";
 import { PageConflictError, PageRequestError, createPageRequest, type ConflictPage, type PageBody } from "@/lib/pages-client";
 import type { SaveStatus } from "@/lib/save-status";
 import { isSaveShortcut } from "@/lib/shortcuts";
@@ -281,6 +283,8 @@ export function PageEditor(props: PageEditorProps) {
  * AI は右レールの常設パネル（src/components/AiBox.tsx）に出す。PageEditor は editor と安定した保存 bridge だけを枠へ登録する。
  * 頼む前に未保存の入力を保存し終え、結果は本文を差し替えて revision を進める（自動保存は起こさない。src/lib/ai-bridge.ts）。
  *
+ * 開いている間に外（CLI の AI・別の端末）から書かれたら、未保存の入力が無いときに変わった範囲だけを差し替えて読み直す（src/lib/page-refresh.ts）。
+ *
  * 言語（公開のシート）、公開用のカバーとリードも同じ自動保存・下書きに載せる（別の PATCH を撃たない。revision・
  * 競合の判定・端末の下書きは題名・本文と同じ）。カバーは本文に挿入済みのこのページの画像から選び、本文と共有して使う。
  * カバーの掲載許諾・共有画像の許諾は聞かない（公開と共有画像の条件にしない。オーナー決定 2026-11-18）。
@@ -405,6 +409,34 @@ function EditorScreen(props: ScreenProps) {
   useEffect(() => {
     eventsRef.current = props;
   });
+  // 外（CLI の AI・別の端末）から書かれたら、未保存の入力が無いときに読み直す（src/lib/page-refresh.ts）
+  const [refreshDeps] = useState<PageRefreshDeps>(() => ({
+    ...aiDeps,
+    blocked: () => editorRef.current !== null && aiDiffOf(editorRef.current.state) !== null,
+    show: (next) => {
+      if (next.title !== titleRef.current) aiDeps.showTitle(next.title);
+      if (next.lang !== undefined && next.lang !== langRef.current) {
+        langRef.current = next.lang;
+        setLang(next.lang);
+        eventsRef.current.onLangChange?.(next.lang);
+      }
+      if (next.cover !== undefined) {
+        coverRef.current = next.cover;
+        setCover(next.cover);
+      }
+      if (next.lead !== undefined) {
+        leadRef.current = next.lead;
+        setLead(next.lead);
+      }
+      setSavedRevision(next.revision);
+      // 本文の差し替えは onUpdate を起こさない（右下の文字数へはここで知らせる）
+      textListeners.forEach((listener) => listener());
+      // サーバーの更新時刻が進んだので、一覧の行も動かす
+      eventsRef.current.onSaved?.();
+    },
+  }));
+  const [refreshPage] = useState(() => createPageRefresh(refreshDeps));
+  usePageWatch(refreshPage);
 
   useEffect(() => {
     const initial = initialRef.current;

@@ -20,6 +20,7 @@ export type PagesStore = Pick<
   | "createPage"
   | "listPageChunk"
   | "getPage"
+  | "getPageRevision"
   | "savePage"
   | "movePage"
   | "deletePage"
@@ -110,6 +111,13 @@ export function getPage(request: Request, id: string, deps: PagesApiDeps): Promi
     if (!session) return errorResponse("unauthorized");
     const store = deps.store();
     if (!store) return errorResponse("unavailable");
+    const since = new URL(request.url).searchParams.get("since");
+    if (since !== null) {
+      if (!/^\d{1,15}$/.test(since)) return errorResponse("bad_request");
+      const revision = await store.getPageRevision(session.userId, id);
+      if (revision === null) return notFoundResponse();
+      if (revision === Number(since)) return noContentResponse();
+    }
     const page = await store.getPage(session.userId, id);
     return page ? jsonResponse(200, { page }) : notFoundResponse();
   });

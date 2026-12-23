@@ -39,6 +39,8 @@ export type SaveRequestOptions = {
 export const KEEPALIVE_MAX_BYTES = 60 * 1024;
 /** 応答の無い保存を待つ上限。届かないまま待ち続けて、直列の保存が詰まらないように。 */
 export const SAVE_TIMEOUT_MS = 60_000;
+/** 外で変わったかの確認を待つ上限。応答が無いまま待ち続けて、次の確認が止まらないように。 */
+export const CHECK_TIMEOUT_MS = 30_000;
 
 /** 競合の応答が持つ、今のページ（別の画面・端末が保存したもの）。 */
 export type ConflictPage = {
@@ -164,6 +166,20 @@ export async function movePageRequest(id: string, parent: string | null): Promis
  */
 export async function readPageRequest(id: string): Promise<ConflictPage> {
   const response = await fetch(`/api/pages/${encodeURIComponent(id)}`, { credentials: "same-origin", cache: "no-store" });
+  if (!response.ok) throw new PageRequestError(response.status);
+  const page = conflictPageOf(await response.json().catch(() => null));
+  if (!page) throw new PageRequestError(500);
+  return page;
+}
+
+/**
+ * ページが revision から変わっていれば今の中身、同じなら null（204。本文は届かない）。開いている画面が、外（CLI の AI・
+ * 別の端末）からの書き込みを確かめるのに使う。
+ */
+export async function readPageIfChanged(id: string, revision: number): Promise<ConflictPage | null> {
+  const signal = timeoutSignal(CHECK_TIMEOUT_MS);
+  const response = await fetch(`/api/pages/${encodeURIComponent(id)}?since=${revision}`, { credentials: "same-origin", cache: "no-store", ...(signal ? { signal } : {}) });
+  if (response.status === 204) return null;
   if (!response.ok) throw new PageRequestError(response.status);
   const page = conflictPageOf(await response.json().catch(() => null));
   if (!page) throw new PageRequestError(500);

@@ -101,6 +101,9 @@ function memoryStore() {
       const row = visible(owner, id);
       return row ? strip(row) : null;
     },
+    async getPageRevision(owner: string, id: string): Promise<number | null> {
+      return visible(owner, id)?.revision ?? null;
+    },
     async savePage(owner: string, id: string, patch: PagePatch, options: SaveOptions): Promise<SaveResult | null> {
       const row = visible(owner, id);
       if (!row) return null;
@@ -310,6 +313,27 @@ describe("/api/pages", () => {
 
     const list = await listPages(request("GET", "/api/pages"), deps("user-a", store));
     expect(((await list.json()) as { pages: PageSummary[] }).pages.map((item) => item.id)).toEqual([page.id]);
+  });
+
+  it("GET ?since= answers 204 without reading the body while the revision is the same, and the page once it moved", async () => {
+    const store = memoryStore();
+    const page = await store.createPage("user-a", { title: "合成" });
+    const read = vi.spyOn(store, "getPage");
+    const get = (query: string, owner = "user-a") => getPage(request("GET", `/api/pages/${page.id}${query}`), page.id, deps(owner, store));
+
+    const same = await get("?since=1");
+    expect(same.status).toBe(204);
+    expect(await same.text()).toBe("");
+    expect(read).not.toHaveBeenCalled();
+
+    await store.savePage("user-a", page.id, { title: "外で直した" }, { baseRevision: 1 });
+    const moved = await get("?since=1");
+    expect(moved.status).toBe(200);
+    expect(((await moved.json()) as { page: Page }).page).toMatchObject({ title: "外で直した", revision: 2 });
+
+    // 他人のページは、revision が合っていても無いページと同じ 404（あることを漏らさない）
+    expect((await get("?since=2", "user-b")).status).toBe(404);
+    for (const bad of ["", "-1", "1.5", "x", "1e3"]) expect((await get(`?since=${bad}`)).status, bad).toBe(400);
   });
 
   it("stores a body as the limited AST: drops display-only attributes and refuses HTML, script and unsafe links with the same 400", async () => {
